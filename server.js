@@ -343,9 +343,15 @@ route('GET', '/api/integrations', async (req, res, { user }) => {
 });
 route('POST', '/api/integrations', async (req, res, { user, body }) => {
   if (!PLATFORMS[body.platform]) throw new HttpError(400, 'Plataforma inválida.');
-  await db.prepare('INSERT INTO integrations (user_id, platform, name, token, created_at) VALUES (?, ?, ?, ?, ?)')
-    .run(user.id, body.platform, String(body.name || PLATFORMS[body.platform]).trim(), randomToken(16), new Date().toISOString());
+  await db.prepare('INSERT INTO integrations (user_id, platform, name, token, created_at, x1_phone_match) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(user.id, body.platform, String(body.name || PLATFORMS[body.platform]).trim(), randomToken(16), new Date().toISOString(), body.x1_phone_match===true);
   send(res, 200, { ok: true });
+});
+route('PUT', '/api/integrations/:id/x1', async (req,res,{user,params,body})=>{
+  if(typeof body.enabled!=='boolean'||!/^\d+$/.test(params.id))throw new HttpError(400,'Configuração inválida.');
+  const r=await db.prepare('UPDATE integrations SET x1_phone_match=? WHERE user_id=? AND id=?').run(body.enabled,user.id,params.id);
+  if(!r.changes)throw new HttpError(404,'Integração não encontrada.');
+  send(res,200,{ok:true});
 });
 route('DELETE', '/api/integrations/:id', async (req, res, { user, params }) => {
   await db.prepare('DELETE FROM integrations WHERE user_id = ? AND id = ?').run(user.id, params.id);
@@ -392,10 +398,10 @@ route('POST', '/webhook/:token', async (req, res, { params, body }) => {
     await db.prepare('UPDATE integrations SET last_event = ?, events = events + 1 WHERE id = ?').run(new Date().toISOString(), integ.id);
     return send(res, 200, { ok: true, ignored: 'sem id de pedido' });
   }
-  const { order, becameApproved } = await upsertOrder(integ.user_id, integ.platform, o, integ.id, body);
+  const { order, becameApproved, result:x1, isX1 } = await require('./lib/x1-payments').ingest(integ.user_id, integ.platform, o, integ.id, body, integ.x1_phone_match===true);
   await db.prepare('UPDATE integrations SET last_event = ?, events = events + 1 WHERE id = ?').run(new Date().toISOString(), integ.id);
-  if (becameApproved) await sendPurchaseToCapi(integ.user_id, order).catch(() => {});
-  send(res, 200, { ok: true, order_id: order.id, status: order.status });
+  if (becameApproved && !isX1) await sendPurchaseToCapi(integ.user_id, order).catch(() => {});
+  send(res, 200, { ok: true, order_id: order.id, status: order.status, x1_attribution:x1 });
 }, { auth: false });
 route('GET', '/webhook/:token', async (req, res, { params }) => {
   const integ = await db.prepare('SELECT id FROM integrations WHERE token = ?').get(params.token);
@@ -413,9 +419,9 @@ route('POST', '/api/v1/orders', async (req, res, { body }) => {
   const o = normalizeOrder('api', body);
   const platform = String(body.platform || 'api').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'api';
   if(platform==='demo'||platform.length>64) throw new HttpError(400,'Plataforma inválida.');
-  const { order, becameApproved } = await upsertOrder(u.id, platform, o, null, body);
-  if (becameApproved) await sendPurchaseToCapi(u.id, order).catch(() => {});
-  send(res, 200, { ok: true, order_id: order.id, status: order.status });
+  const { order, becameApproved, result:x1, isX1 } = await require('./lib/x1-payments').ingest(u.id, platform, o, null, body);
+  if (becameApproved && !isX1) await sendPurchaseToCapi(u.id, order).catch(() => {});
+  send(res, 200, { ok: true, order_id: order.id, status: order.status, x1_attribution:x1 });
 }, { auth: false });
 
 // ---------- servidor ----------
