@@ -25,6 +25,7 @@ const store = {
 const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
 
 const I = {
+  chat: '<path d="M21 11.5a8.5 8.5 0 01-8.5 8.5 9 9 0 01-4.1-1L3 21l1.8-5.2A8.5 8.5 0 1121 11.5z"/><path d="M8 8c1 4 3 6 7 7"/>',
   dash: '<path d="M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v6h8V3z"/>',
   ads: '<path d="M3 11l18-8-8 18-2-8z"/>',
   cart: '<circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.7 13.4a2 2 0 002 1.6h9.7a2 2 0 002-1.6L23 6H6"/>',
@@ -225,6 +226,7 @@ const PAGES = {
   dashboard: { title: 'Resumo', icon: 'dash', render: pageDashboard, filters: true },
   campanhas: { title: 'Campanhas', icon: 'ads', render: pageCampaigns, filters: true },
   vendas: { title: 'Vendas', icon: 'cart', render: pageOrders, filters: true },
+  x1: { title: 'WhatsApp X1', icon: 'chat', render: pageX1 },
   utms: { title: 'UTMs', icon: 'link', render: pageUtms },
   integracoes: { title: 'Integrações', icon: 'plug', render: pageIntegrations },
   taxas: { title: 'Taxas e Custos', icon: 'percent', render: pageTaxes },
@@ -242,7 +244,7 @@ function renderShell() {
         <div class="nav-label">Análise</div>
         ${['dashboard', 'campanhas', 'vendas'].map(nav).join('')}
         <div class="nav-label">Rastreamento</div>
-        ${['utms', 'integracoes'].map(nav).join('')}
+        ${['x1', 'utms', 'integracoes'].map(nav).join('')}
         <div class="nav-label">Conta</div>
         ${['taxas', 'config'].map(nav).join('')}
       </nav>
@@ -1085,6 +1087,69 @@ async function pageSettings(c) {
   };
   $('#demoLoad', c).onclick = loadDemoData;
   $('#demoClear', c).onclick = async () => { await api('/api/demo/clear', { method: 'POST' }); await loadBasics(); toast('Dados de demonstração removidos.', 'ok'); };
+}
+
+/* ---------- WhatsApp X1 ---------- */
+const X1_STAGES={clicked:'Clique registrado',confirmed:'Conversa confirmada',negotiating:'Em negociação',lost:'Perdido',payment_pending:'Pagamento pendente',sold:'Venda aprovada',refunded:'Reembolsada',chargeback:'Chargeback',refused:'Recusada'};
+const x1state={q:'',stage:'',page:1,from:null,to:null};
+const x1Field=(label,name,value='',placeholder='',type='text')=>'<div class="field"><label>'+esc(label)+'</label><input class="input" name="'+name+'" type="'+type+'" value="'+esc(value)+'" placeholder="'+esc(placeholder)+'"></div>';
+const x1Value=(root,name)=>$('[name="'+name+'"]',root)?.value||'';
+const x1Link=slug=>location.origin+'/api/x1/go/'+slug;
+const x1Meta='utm_source=facebook&utm_campaign={{campaign.name}}|{{campaign.id}}&utm_medium={{adset.name}}|{{adset.id}}&utm_content={{ad.name}}|{{ad.id}}&utm_term={{placement}}';
+function x1Create(c){
+ modal('Criar link WhatsApp',x1Field('Nome do link / campanha','name','','Ex.: Unlockall — Facebook')+
+ x1Field('WhatsApp com DDI e DDD','phone','','5551999999999','tel')+
+ '<div class="field"><label>Mensagem inicial</label><textarea class="input" name="message" rows="3" maxlength="500">Olá! Tenho interesse, gostaria de saber mais.</textarea></div>'+
+ '<p class="muted">UTMs fixas opcionais. As UTMs recebidas do anúncio têm prioridade.</p>'+
+ x1Field('Origem','utm_source','facebook','facebook')+x1Field('Campanha ou ID','utm_campaign','','Nome|123456789')+x1Field('Conjunto ou ID','utm_medium')+x1Field('Anúncio ou ID','utm_content')+x1Field('Posicionamento','utm_term'),
+ {okText:'Criar link',wide:true,onOk:async bg=>{
+  const body={};for(const k of ['name','phone','message','utm_source','utm_campaign','utm_medium','utm_content','utm_term'])body[k]=x1Value(bg,k);
+  const d=await api('/api/x1/links',{body});toast('Link criado!','ok');await pageX1(c);
+  modal('Seu link rastreável','<p>Use este endereço como URL de destino de um anúncio de site, na bio ou em outra divulgação.</p>'+copyBox(x1Link(d.slug))+'<p class="muted">Parâmetros de URL para Meta Ads:</p>'+copyBox(x1Meta),{hideOk:true,wide:true});
+ }});
+}
+function x1Edit(c,l){
+ const labels=['clicked','confirmed','negotiating','lost'];
+ modal('Atendimento '+l.code,x1Field('Nome ou apelido do cliente (opcional)','alias',l.alias||'')+
+ '<div class="field"><label>Etapa</label><select name="stage" class="input">'+labels.map(k=>'<option value="'+k+'" '+(l.stage===k?'selected':'')+'>'+X1_STAGES[k]+'</option>').join('')+'</select></div><p class="muted">Confirme a conversa apenas após receber a mensagem no WhatsApp.</p>',
+ {onOk:async bg=>{await api('/api/x1/leads/'+l.code,{method:'PUT',body:{stage:x1Value(bg,'stage'),alias:x1Value(bg,'alias')}});toast('Atendimento atualizado','ok');await pageX1(c);}});
+}
+function x1Sale(c,l){
+ modal('Vincular venda — '+l.code,'<div class="alert">Se o pagamento já existe na aba Vendas, vincule o pedido existente. Registre manualmente somente pagamentos diretos que não foram importados.</div>'+
+ '<div class="field"><label>Tipo de registro</label><select class="input" name="mode"><option value="existing">Vincular pedido existente</option><option value="manual">Registrar venda direta paga</option></select></div>'+
+ '<div data-x1existing>'+x1Field('Plataforma (identificador)','platform','upgamer','upgamer, kiwify...')+x1Field('ID externo do pedido','external_id','','Identificador exibido no detalhe da venda')+'</div>'+
+ '<div data-x1manual hidden>'+x1Field('Produto','product_name')+x1Field('Valor recebido (R$)','amount','','75,00')+x1Field('Taxa efetiva do pagamento (R$)','fee','0,00')+
+ '<div class="field"><label>Pagamento</label><select class="input" name="payment_method"><option value="pix">PIX</option><option value="credit_card">Cartão</option><option value="boleto">Boleto</option><option value="other">Outro</option></select></div><label class="row"><input type="checkbox" name="confirmed"> Confirmo que recebi este pagamento e ele não foi importado por outra integração.</label></div>',
+ {wide:true,okText:'Salvar venda',onOk:async bg=>{
+  const mode=x1Value(bg,'mode'),cents=v=>{const s=v.trim().replace(',','.');return /^\d+(\.\d{1,2})?$/.test(s)?Math.round(Number(s)*100):null;};
+  const body=mode==='existing'?{mode,platform:x1Value(bg,'platform'),external_id:x1Value(bg,'external_id')}:{mode,product_name:x1Value(bg,'product_name'),amount_cents:cents(x1Value(bg,'amount')),gateway_fee_cents:cents(x1Value(bg,'fee')),payment_method:x1Value(bg,'payment_method'),confirmed:$('[name="confirmed"]',bg).checked};
+  await api('/api/x1/leads/'+l.code+'/sale',{body});toast('Venda vinculada ao atendimento','ok');await pageX1(c);
+ }});
+ const bg=$$('.modal-bg').at(-1),select=$('[name="mode"]',bg);select.onchange=()=>{$('[data-x1existing]',bg).hidden=select.value!=='existing';$('[data-x1manual]',bg).hidden=select.value!=='manual';};
+}
+async function pageX1(c){
+ const x=x1state,today=ymd(todayLocal());x.from||=today;x.to||=today;
+ const [data,linksData]=await Promise.all([api('/api/x1/report?'+new URLSearchParams({from:x.from,to:x.to,q:x.q,stage:x.stage,page:x.page})),api('/api/x1/links')]);
+ if(currentPage()!=='x1')return;
+ const k=data.summary,links=linksData.links,bySlug=new Map(data.links.map(a=>[a.slug,a]));
+ const leadRate=k.clicks?k.confirmed/k.clicks:null,conv=k.confirmed?k.sold/k.confirmed:null;
+ c.innerHTML='<div class="x1-head"><div><h2>WhatsApp X1</h2><p class="muted">Da origem do clique ao pagamento confirmado. Acompanhe os atendimentos por link e campanha.</p></div><button class="btn primary" id="x1new">'+icon('plus')+' Criar link</button></div>'+
+ '<div class="row x1-filter"><label>De <input type="date" class="input" id="x1from" value="'+esc(x.from)+'"></label><label>Até <input type="date" class="input" id="x1to" value="'+esc(x.to)+'"></label><button class="btn" id="x1apply">'+icon('refresh')+' Atualizar</button></div>'+
+ '<div class="grid kpis">'+kpi('Cliques no WhatsApp',num(k.clicks),{ico:'chat',hint:'Botão Abrir WhatsApp acionado'})+kpi('Conversas confirmadas',num(k.confirmed),{ico:'check',hint:'Confirmação manual · '+pct(leadRate)})+kpi('Vendas aprovadas',num(k.sold),{ico:'cart',hint:'Conversão das conversas: '+pct(conv)})+kpi('Faturamento bruto',money(k.revenue),{ico:'money',klass:'hl big',hint:num(k.pending)+' pagamento(s) pendente(s)'})+'</div>'+
+ '<div class="card x1-section"><div class="row"><h3>Seus links rastreáveis</h3><div class="grow"></div><button class="btn sm" id="x1params">'+icon('copy')+' UTMs Meta Ads</button></div>'+
+ '<p class="muted">Crie um link para cada campanha, oferta ou atendente. O código enviado na mensagem permite identificar o atendimento.</p>'+
+ (links.length?'<div class="table-wrap"><table><thead><tr><th class="l">Link</th><th>Cliques</th><th>Conversas</th><th>Vendas</th><th>Bruto</th><th class="l">Ações</th></tr></thead><tbody>'+links.map((l,i)=>{const v=bySlug.get(l.slug)||{};return '<tr><td class="l"><b>'+esc(l.name)+'</b><br><small class="muted">+'+esc(l.phone)+' · '+(l.active?'Ativo':'Pausado')+'</small></td><td>'+num(v.clicks||0)+'</td><td>'+num(v.confirmed||0)+'</td><td>'+num(v.sold||0)+'</td><td>'+money(v.revenue||0)+'</td><td class="l"><div class="row"><button class="btn sm" data-copy="'+esc(x1Link(l.slug))+'">Copiar</button><a class="btn sm" href="'+esc(x1Link(l.slug))+'" target="_blank" rel="noopener noreferrer">Testar</a><button class="btn sm" data-toggle="'+i+'">'+(l.active?'Pausar':'Ativar')+'</button></div></td></tr>';}).join('')+'</tbody></table></div>':'<div class="empty"><h4>Nenhum link criado</h4><p>Comece criando um link com seu número de WhatsApp.</p></div>')+
+ '</div><div class="card x1-section"><h3>Atendimentos</h3><p class="muted">Cole o código TF recebido na conversa para localizar o lead, confirmar o atendimento e vincular a venda.</p>'+
+ '<div class="row"><input class="input" id="x1q" style="max-width:340px" placeholder="Código TF, cliente, link ou campanha" value="'+esc(x.q)+'"><select class="input" id="x1stage" style="width:auto"><option value="">Todas as etapas</option>'+Object.entries(X1_STAGES).map(([s,n])=>'<option value="'+s+'" '+(x.stage===s?'selected':'')+'>'+n+'</option>').join('')+'</select><button class="btn" id="x1search">Buscar</button></div>'+
+ (data.leads.length?'<div class="table-wrap" style="margin-top:16px"><table><thead><tr><th class="l">Código / data</th><th class="l">Cliente / link</th><th class="l">Campanha / anúncio</th><th class="l">Etapa</th><th>Valor</th><th class="l">Ações</th></tr></thead><tbody>'+data.leads.map((l,i)=>'<tr><td class="l"><b>'+esc(l.code)+'</b><br><small class="dim">'+esc(localTime(l.created_at))+'</small></td><td class="l">'+esc(l.alias||'—')+'<br><small class="dim">'+esc(l.link_name)+'</small></td><td class="l">'+esc(l.utm_campaign||'Sem campanha')+'<br><small class="dim">'+esc(l.utm_content||'—')+'</small></td><td class="l"><span class="badge '+(l.status==='sold'?'approved':l.status==='payment_pending'?'pending':'')+'">'+esc(X1_STAGES[l.status]||l.status)+'</span></td><td>'+money(l.order_amount)+'</td><td class="l">'+(l.order_id?'<small>'+esc(l.platform)+' · '+esc(l.external_id)+'</small>':'<div class="row"><button class="btn sm" data-x1edit="'+i+'">Etapa</button><button class="btn sm primary" data-x1sale="'+i+'">Venda</button></div>')+'</td></tr>').join('')+'</tbody></table></div><div class="pager"><span>'+num(data.total)+' atendimentos · Página '+data.page+' de '+data.pages+'</span><div class="row"><button id="x1prev" class="btn sm" '+(data.page<=1?'disabled':'')+'>Anterior</button><button id="x1next" class="btn sm" '+(data.page>=data.pages?'disabled':'')+'>Próxima</button></div></div>':'<div class="empty"><h4>Nenhum atendimento no filtro</h4><p>Divulgue seu link e aguarde o primeiro clique no botão Abrir WhatsApp.</p></div>')+
+ '</div><p class="muted x1-note">O período agrupa os atendimentos pela data do clique. O valor considera o status atual do pedido vinculado. Cliques não são mensagens; a conversa é confirmada por você. Este sistema não lê conversas nem rastreia anúncios nativos de mensagem que não passam pelo link Trackfy.</p>';
+ $('#x1new',c).onclick=()=>x1Create(c);
+ $('#x1params',c).onclick=()=>modal('Parâmetros de URL do Meta Ads','<p>Use no campo de parâmetros de URL de um anúncio que leva ao link Trackfy.</p>'+copyBox(x1Meta),{hideOk:true,wide:true});
+ const refresh=()=>{x.from=$('#x1from',c).value;x.to=$('#x1to',c).value;x.q=$('#x1q',c).value.trim();x.stage=$('#x1stage',c).value;x.page=1;pageX1(c).catch(e=>toast(e.message,'err'));};
+ $('#x1apply',c).onclick=refresh;$('#x1search',c).onclick=refresh;$('#x1q',c).onkeydown=e=>{if(e.key==='Enter')refresh();};$('#x1stage',c).onchange=refresh;
+ $('#x1prev',c)?.addEventListener('click',()=>{x.page--;pageX1(c).catch(e=>toast(e.message,'err'));});$('#x1next',c)?.addEventListener('click',()=>{x.page++;pageX1(c).catch(e=>toast(e.message,'err'));});
+ $$('[data-toggle]',c).forEach(b=>b.onclick=async()=>{const l=links[Number(b.dataset.toggle)];b.disabled=true;try{await api('/api/x1/links/'+l.slug,{method:'PUT',body:{active:!l.active}});await pageX1(c);}catch(e){toast(e.message,'err');b.disabled=false;}});
+ $$('[data-x1edit]',c).forEach(b=>b.onclick=()=>x1Edit(c,data.leads[Number(b.dataset.x1edit)]));$$('[data-x1sale]',c).forEach(b=>b.onclick=()=>x1Sale(c,data.leads[Number(b.dataset.x1sale)]));
 }
 
 boot();
