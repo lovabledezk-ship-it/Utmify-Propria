@@ -513,8 +513,15 @@ require('./lib/automation').register(route,send);
 // for the whole screen; preserve the original endpoint's ownership/role checks.
 const PANEL_READS=new Set(['/api/settings','/api/meta/accounts','/api/meta/profiles','/api/meta/login/config','/api/integrations','/api/products','/api/expenses','/api/wa/report','/api/wa/connections','/api/wa/app','/api/admin/clients']);
 route('GET','/api/panel/read',async(req,res,{user,query})=>{
- const paths=query.getAll('path');
- if(!paths.length||paths.length>5||new Set(paths).size!==paths.length)throw new HttpError(400,'Consulta de painel inválida.');
+ // A single JSON query value survives the production rewrite without
+ // colliding with its :path* capture or losing repeated query parameters.
+ let paths;
+ const packed=query.getAll('reads');
+ if(packed.length){
+  if(packed.length!==1||packed[0].length>6500)throw new HttpError(400,'Consulta de painel inválida.');
+  try{paths=JSON.parse(packed[0]);}catch{throw new HttpError(400,'Consulta de painel inválida.');}
+ }else paths=query.getAll('path');
+ if(!Array.isArray(paths)||!paths.length||paths.length>5||paths.some(p=>typeof p!=='string')||new Set(paths).size!==paths.length)throw new HttpError(400,'Consulta de painel inválida.');
  const jobs=paths.map(path=>{
   if(path.length>1200||!path.startsWith('/api/')||path.startsWith('//'))throw new HttpError(400,'Consulta de painel inválida.');
   const url=new URL(path,'http://panel.local');
