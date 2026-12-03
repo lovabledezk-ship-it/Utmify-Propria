@@ -41,6 +41,8 @@
     var u;
     try { u = new URL(href, window.location.href); } catch (e) { return href; }
     if (!/^https?:$/.test(u.protocol)) return href;
+    var allowed = (window.TRACKFY_CHECKOUT_DOMAINS || []).map(function (host) { return String(host).toLowerCase(); });
+    if (u.origin !== window.location.origin && allowed.indexOf(u.hostname.toLowerCase()) === -1) return href;
     var changed = false;
     KEYS.forEach(function (k) {
       if (params[k] && !u.searchParams.has(k)) { u.searchParams.set(k, params[k]); changed = true; }
