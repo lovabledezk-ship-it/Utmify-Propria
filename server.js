@@ -182,11 +182,25 @@ route('POST', '/api/auth/logout', async (req, res) => {
 }, { auth: false });
 
 route('GET', '/api/auth/me', async (req, res, { user }) => {
-  const hasUsers = !!(await db.prepare('SELECT 1 FROM users LIMIT 1').get());
+  const hasUsers = !!user || !!(await db.prepare('SELECT 1 FROM users LIMIT 1').get());
   const cadastro = hasUsers || !!process.env.TRACKFY_SETUP_KEY;
   if (!user) return send(res, 200, { user: null, hasUsers, cadastro });
   send(res, 200, { user: { id: user.id, name: user.name, email: user.email, role:user.role }, hasUsers, cadastro });
 }, { auth: false });
+
+// One authenticated bootstrap, with settings and account metadata from one SQL
+// statement. Never send Meta access tokens or full CAPI credentials.
+route('GET','/api/panel/bootstrap',async(req,res,{user})=>{
+ if(!user){
+  const hasUsers=!!(await db.prepare('SELECT 1 FROM users LIMIT 1').get());
+  return send(res,200,{user:null,hasUsers,cadastro:hasUsers||!!process.env.TRACKFY_SETUP_KEY});
+ }
+ const row=await db.prepare("SELECT COALESCE((SELECT jsonb_object_agg(key,value) FROM settings WHERE user_id=?),'{}'::jsonb) AS settings,COALESCE((SELECT jsonb_agg(to_jsonb(a) ORDER BY a.enabled DESC,a.name) FROM (SELECT aa.id,aa.name,aa.currency,aa.timezone,aa.account_status,aa.enabled,aa.last_sync,aa.last_error,aa.sync_attempt_at,aa.profile_id,p.name AS profile_name FROM ad_accounts aa LEFT JOIN meta_profiles p ON p.id=aa.profile_id AND p.user_id=aa.user_id WHERE aa.user_id=?) a),'[]'::jsonb) AS accounts").get(user.id,user.id);
+ const s={...DEFAULT_SETTINGS};
+ for(const [k,v] of Object.entries(row.settings||{}))if(Object.hasOwn(DEFAULT_SETTINGS,k))s[k]=v;
+ const settings={...s,capi_token:s.capi_token?'••••'+s.capi_token.slice(-4):'',api_token:user.api_token,base_url:await baseUrl(req,user.id,s),platforms:PLATFORMS};
+ send(res,200,{user:{id:user.id,name:user.name,email:user.email,role:user.role},hasUsers:true,cadastro:true,settings,accounts:row.accounts||[]});
+},{auth:false});
 
 function requirePlatformAdmin(user){if(user?.role!=='admin')throw new HttpError(403,'Acesso exclusivo do administrador.');}
 route('GET','/api/admin/clients',async(req,res,{user})=>{
@@ -490,7 +504,7 @@ async function handler(req,res) {
     const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? (r.raw ? await readRawBody(req) : await readBody(req)) : {};
     await r.handler(req, res, { user, params, body, query: url.searchParams });
   } catch (e) {
-    if (!e.status) console.error('Trackfy request failed', e.code || e.name);
+    if (!e.status || e.status>=500) console.error('Trackfy request failed', e.code || e.name);
     if (!res.headersSent) send(res, e.status || 500, {error:e.status ? e.message : 'Erro interno. Consulte os logs do painel.'});
   }
 }
