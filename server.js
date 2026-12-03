@@ -458,7 +458,7 @@ async function handler(req,res) {
     try { await db.prepare('SELECT 1 AS ok FROM users LIMIT 1').get(); return send(res,200,{ok:true,database:true}); }
     catch { return send(res,503,{ok:false,database:false}); }
   }
-  if (['POST','PUT','DELETE','PATCH'].includes(req.method) && req.headers.origin && !url.pathname.startsWith('/webhook/') && !url.pathname.startsWith('/api/wa/webhook/') && !url.pathname.startsWith('/api/wa/app-webhook/') && url.pathname!='/api/v1/orders') {
+  if (['POST','PUT','DELETE','PATCH'].includes(req.method) && req.headers.origin && !url.pathname.startsWith('/webhook/') && !url.pathname.startsWith('/api/wa/webhook/') && !url.pathname.startsWith('/api/wa/app-webhook/') && url.pathname!='/api/v1/orders' && !/^\/api\/sites\/[a-f0-9]{32}\/collect$/.test(url.pathname)) {
     const host = req.headers['x-forwarded-host'] || req.headers.host;
     try { if (new URL(req.headers.origin).host!==host) return send(res,403,{error:'Origem inválida'}); } catch { return send(res,403,{error:'Origem inválida'}); }
   }
@@ -491,11 +491,14 @@ route('GET','/api/cron/sync',async(req,res)=>{
   await db.prepare('DELETE FROM sessions WHERE expires < ?').run(Date.now());
   await db.prepare('DELETE FROM login_limits WHERE until_ms < ?').run(Date.now());
   await require('./lib/whatsapp').cleanup();
+  await require('./lib/sites').cleanup();
   send(res,200,{ok:true,results});
 },{auth:false});
 require('./lib/x1').register(route,send);
 require('./lib/whatsapp').register(route,send);
 require('./lib/whatsapp-central').register(route,send);
+require('./lib/assistant').register(route,send);
+require('./lib/sites').register(route,send);
 module.exports={handler,indexHtml};
 if(require.main===module){
   const server=http.createServer(handler);
