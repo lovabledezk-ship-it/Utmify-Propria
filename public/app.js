@@ -87,9 +87,9 @@ async function api(url, opts = {}) {
   const j=await r.json().catch(()=>({}));
   if(r.status===401&&!url.startsWith('/api/auth')){
    if(state.user?.id===uid){invalidateReads();state.user=null;renderAuth();}
-   throw new Error(j.error||'Sessão expirada');
+   throw Object.assign(new Error(j.error||'Sessão expirada'),{status:401});
   }
-  if(!r.ok)throw new Error(j.error||'Erro '+r.status);
+  if(!r.ok)throw Object.assign(new Error(j.error||'Erro '+r.status),{status:r.status});
   if(uid&&state.user?.id!==uid&&!url.startsWith('/api/auth'))throw new Error('Sessão alterada');
   if(mutation||(auto&&j.results?.some(x=>!x.skipped)))invalidateReads();
   if(useCache&&gen===readGeneration&&uid===state.user?.id){
@@ -103,8 +103,18 @@ async function api(url, opts = {}) {
  finally{if(useCache&&pendingReads.get(key)===request)pendingReads.delete(key);}
 }
 async function readBatch(paths){
- const query=new URLSearchParams();paths.forEach(p=>query.append('path',p));
- return (await api('/api/panel/read?'+query)).data;
+ const uid=state.user?.id;
+ const query=new URLSearchParams({reads:JSON.stringify(paths)});
+ try{
+  const r=await api('/api/panel/read?'+query);
+  if(!Array.isArray(r.data)||r.data.length!==paths.length)throw Error('Resposta de painel inválida.');
+  return r.data;
+ }catch(e){
+  if(e.status===401||e.status===403||!uid||state.user?.id!==uid)throw e;
+  // Compatibility fallback: ordinary authenticated reads are still supported
+  // if a proxy/rewrite loses parameters or the batch endpoint is unavailable.
+  return Promise.all(paths.map(p=>api(p,{fresh:true})));
+ }
 }
 
 function modal(title, bodyHtml, { okText = 'Salvar', onOk, wide = false, hideOk = false } = {}) {
@@ -208,7 +218,9 @@ async function boot() {
     renderShell();
     route();
   } catch (e) {
-    $('#app').innerHTML = `<div class="loading"><div>Não foi possível conectar ao servidor: ${esc(e.message)}</div></div>`;
+    if(e.status===401){renderAuth();return;}
+    $('#app').innerHTML = `<div class="loading"><div>Não foi possível conectar ao servidor: ${esc(e.message)}<div style="margin-top:14px"><button class="btn primary" id="retryBoot">Tentar novamente</button></div></div></div>`;
+    $('#retryBoot').onclick=()=>boot();
   }
 }
 async function loadBasics() {
