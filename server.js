@@ -33,6 +33,17 @@ function send(res, code, data, headers = {}) {
   res.end(body);
 }
 class HttpError extends Error { constructor(code, msg) { super(msg); this.status = code; } }
+async function readRawBody(req) {
+  if (Number(req.headers['content-length']||0)>1048576) throw new HttpError(413,'Payload muito grande');
+  const chunks=[];let size=0;
+  // Do not access the Vercel req.body getter: verify Meta HMAC on the original bytes.
+  for await (const chunk of req) {
+    const b=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);
+    size+=b.length;if(size>1048576)throw new HttpError(413,'Payload muito grande');
+    chunks.push(b);
+  }
+  return Buffer.concat(chunks);
+}
 function readBody(req) {
   if (req.body !== undefined && req.body !== null) {
     if (Buffer.isBuffer(req.body) || typeof req.body === 'string') {
@@ -105,7 +116,7 @@ const routes = [];
 const route = (method, pattern, handler, opts = {}) => {
   const keys = [];
   const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '/?$');
-  routes.push({ method, re, keys, handler, auth: opts.auth !== false });
+  routes.push({ method, re, keys, handler, auth: opts.auth !== false, raw: opts.raw === true });
 };
 
 // Autenticacao
@@ -420,7 +431,7 @@ async function handler(req,res) {
     try { await db.prepare('SELECT 1 AS ok FROM users LIMIT 1').get(); return send(res,200,{ok:true,database:true}); }
     catch { return send(res,503,{ok:false,database:false}); }
   }
-  if (['POST','PUT','DELETE','PATCH'].includes(req.method) && req.headers.origin && !url.pathname.startsWith('/webhook/') && url.pathname!='/api/v1/orders') {
+  if (['POST','PUT','DELETE','PATCH'].includes(req.method) && req.headers.origin && !url.pathname.startsWith('/webhook/') && !url.pathname.startsWith('/api/wa/webhook/') && url.pathname!='/api/v1/orders') {
     const host = req.headers['x-forwarded-host'] || req.headers.host;
     try { if (new URL(req.headers.origin).host!==host) return send(res,403,{error:'Origem inválida'}); } catch { return send(res,403,{error:'Origem inválida'}); }
   }
@@ -436,9 +447,9 @@ async function handler(req,res) {
   try {
     const m = url.pathname.match(r.re);
     const params = Object.fromEntries(r.keys.map((k, i) => [k, m[i + 1]]));
-    const user = await currentUser(req);
+    const user = r.raw ? null : await currentUser(req);
     if (r.auth && !user) throw new HttpError(401, 'Faça login para continuar.');
-    const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {};
+    const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? (r.raw ? await readRawBody(req) : await readBody(req)) : {};
     await r.handler(req, res, { user, params, body, query: url.searchParams });
   } catch (e) {
     if (!e.status) console.error('Trackfy request failed', e.code || e.name);
@@ -452,9 +463,11 @@ route('GET','/api/cron/sync',async(req,res)=>{
   for(const u of users) results.push({user:u.user_id,result:await meta.syncUser(u.user_id,2)});
   await db.prepare('DELETE FROM sessions WHERE expires < ?').run(Date.now());
   await db.prepare('DELETE FROM login_limits WHERE until_ms < ?').run(Date.now());
+  await require('./lib/whatsapp').cleanup();
   send(res,200,{ok:true,results});
 },{auth:false});
 require('./lib/x1').register(route,send);
+require('./lib/whatsapp').register(route,send);
 module.exports={handler,indexHtml};
 if(require.main===module){
   const server=http.createServer(handler);
