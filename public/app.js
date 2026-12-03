@@ -830,7 +830,7 @@ async function pageUtms(c) {
       <div class="card">
         <h3>2. Script de UTMs na página</h3>
         <p class="muted" style="margin-top:0">Cole no <b>&lt;head&gt;</b> da sua página de vendas / presell. Ele guarda as UTMs e repassa automaticamente para os links do checkout (inclusive <b>src/sck</b> da Hotmart).</p>
-        ${copyBox(script)}
+        <div id="utmScriptBox">${copyBox(script)}</div><div class="field" style="margin-top:14px"><label>Domínios do checkout externo (opcional)</label><input class="input" id="utmHosts" placeholder="pay.exemplo.com, checkout.exemplo.com"><small>O script só repassa UTMs no próprio domínio ou nos domínios autorizados aqui. Instale após o consentimento quando necessário.</small></div><button class="btn sm" id="utmPrepare">Preparar código do site</button>
         <div class="alert warn" style="margin-top:14px">O script precisa ser carregado de um endereço público. Configure a <b>URL pública</b> do seu servidor em <a href="#/config">Configurações</a> (hoje: <b>${esc(base)}</b>).</div>
       </div>
     </div>
@@ -855,6 +855,16 @@ async function pageUtms(c) {
       </div>
     </div>`;
 
+  $('#utmPrepare',c).onclick=()=>{
+    const raw=$('#utmHosts',c).value.split(/[,;\s]+/).filter(Boolean);
+    const hosts=[];
+    for(const h of raw){
+      try{const u=new URL(h.includes('://')?h:'https://'+h);if(u.protocol!=='https:'||u.username||u.password||u.port||u.pathname!=='/'||u.search||u.hash||!u.hostname.includes('.'))throw Error();hosts.push(u.hostname.toLowerCase());}
+      catch{toast('Informe apenas domínios HTTPS válidos, sem caminhos.','err');return;}
+    }
+    const tag=hosts.length?'<script>window.TRACKFY_CHECKOUT_DOMAINS = '+JSON.stringify([...new Set(hosts)])+';</script>\n'+script:script;
+    $('#utmScriptBox',c).innerHTML=copyBox(tag);toast('Código preparado. Copie e instale no site.','ok');
+  };
   const TEMPL = {
     FB: META_UTM,
     google: 'utm_source=google&utm_campaign={campaignid}&utm_medium={adgroupid}&utm_content={creative}&utm_term={keyword}',
@@ -1170,7 +1180,7 @@ async function pageSettings(c) {
         <button class="btn" id="saveName">Salvar nome</button>
         <h3 style="margin-top:22px">Alterar senha</h3>
         <div class="field"><input class="input" type="password" id="pwCur" placeholder="Senha atual"></div>
-        <div class="field"><input class="input" type="password" id="pwNew" placeholder="Nova senha (mín. 6 caracteres)"></div>
+        <div class="field"><input class="input" type="password" id="pwNew" placeholder="Nova senha (mín. 12 caracteres)"></div>
         <button class="btn" id="savePw">Alterar senha</button>
       </div>
     </div>
@@ -1282,9 +1292,9 @@ function waImportManual(c,app){
  }});
 }
 function waEmbedded(c,app){
- if(!app||!app.verified_at||!app.config_id){
+ if(!app||!app.verified_at||!app.config_id||app.config_conflict){
   const isAdmin=state.user?.role==='admin';
-  modal('Conexão WhatsApp indisponível','<p>O serviço oficial do WhatsApp precisa ser ativado uma única vez pela administração do Trackfy.</p><p>Quando estiver pronto, você poderá autorizar seu número sem informar chaves ou IDs.</p>'+(isAdmin?'<a class="btn primary" href="#/admin" id="waGoAdmin">Abrir configuração da plataforma</a>':''),{hideOk:true});
+  modal('Conexão WhatsApp indisponível','<p>'+esc(app?.config_conflict?'O Configuration ID do Facebook Ads foi reutilizado no WhatsApp. Cadastre uma configuração Embedded Signup exclusiva.':'O serviço oficial do WhatsApp precisa ser ativado uma única vez pela administração do Trackfy.')+'</p><p>Quando estiver pronto, você poderá autorizar seu número sem informar chaves ou IDs.</p>'+(isAdmin?'<a class="btn primary" href="#/admin" id="waGoAdmin">Abrir configuração da plataforma</a>':''),{hideOk:true});
   const link=$('#waGoAdmin');if(link)link.onclick=()=>link.closest('.modal-bg')?.remove();
   return;
  }
@@ -1402,8 +1412,8 @@ async function pageAdmin(c){
  const app=a.app;
  c.innerHTML='<div class="x1-head"><div><h2>Administração do Trackfy</h2><p class="muted">Uma integração oficial para todos os clientes. Cada usuário tem seu próprio painel.</p></div><button class="btn primary" id="inviteClient">Convidar cliente</button></div>'+
  '<div class="card x1-section"><div class="row"><h3>Meta — integração da plataforma</h3><div class="grow"></div><span class="badge '+(app?.verified_at&&app?.config_id&&!app?.config_conflict?'approved':'pending')+'">'+(app?.verified_at&&app?.config_id&&!app?.config_conflict?'Configuração local pronta':'Configuração pendente')+'</span></div>'+
- '<p class="muted">Configuração única para todos os usuários, inclusive o administrador. Depois de concluir estas etapas, basta conectar o número na aba WhatsApp X1.</p><div style="margin:12px 0"><p>'+(app?'✓':'○')+' 1. Aplicativo Meta cadastrado</p><p>'+(app?.config_id?'✓':'○')+' 2. Embedded Signup configurado</p><p>'+(app?.verified_at?'✓':'○')+' 3. Webhook central verificado</p></div>'+
- (app?'<p><b>'+esc(app.label)+'</b> · App ID '+esc(app.app_id)+'</p><p class="muted">'+(app.config_id?'Configuration ID cadastrado':'Configuration ID pendente')+' · '+(app.verified_at?'Webhook verificado':'Webhook não verificado')+'</p>':'<p>Nenhum aplicativo Meta cadastrado.</p>')+
+ '<p class="muted">Configuração única para todos os usuários, inclusive o administrador. Depois de concluir estas etapas, basta conectar o número na aba WhatsApp X1.</p><div style="margin:12px 0"><p>'+(app?'✓':'○')+' 1. Aplicativo Meta cadastrado</p><p>'+(app?.config_id&&!app?.config_conflict?'✓':'○')+' 2. Embedded Signup configurado</p><p>'+(app?.verified_at?'✓':'○')+' 3. Webhook central verificado</p></div>'+
+ (app?'<p><b>'+esc(app.label)+'</b> · App ID '+esc(app.app_id)+'</p><p class="muted">'+(app.config_conflict?'Configuration ID incompatível: igual ao do Facebook Ads':app.config_id?'Configuration ID cadastrado':'Configuration ID pendente')+' · '+(app.verified_at?'Webhook verificado':'Webhook não verificado')+'</p>':'<p>Nenhum aplicativo Meta cadastrado.</p>')+
  '<div class="row"><button class="btn primary" id="platformMeta">'+(app?'Editar Meta':'Configurar Meta')+'</button>'+(app?'<button class="btn" id="platformWebhook">Webhook central</button><button class="btn" id="platformImport">Importar meus números</button>':'')+'</div>'+
  '<p class="muted" style="margin-bottom:0;margin-top:12px">Para liberar empresas externas, conclua a verificação da empresa, o cadastro como provedor de tecnologia, App Review e o acesso avançado às permissões na Meta. <a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener noreferrer">Abrir Meta for Developers</a></p></div>'+
  '<div class="card x1-section"><div class="row"><h3>Facebook Ads — login direto</h3><div class="grow"></div><span class="badge '+(fb.configured?'approved':'pending')+'">'+(fb.configured?'Credenciais cadastradas':'Configuração pendente')+'</span></div><p>Ative o Login do Facebook para Empresas uma única vez. Os clientes conectam seus perfis em Integrações, autorizando as contas na Meta, sem copiar tokens.</p><button class="btn primary" id="platformFacebook">'+(fb.configured?'Editar Login Facebook':'Configurar Login Facebook')+'</button><p class="muted" style="margin-top:12px">Na Meta, crie uma configuração de Login do Facebook para Empresas com token de usuário, permissões ads_read e ads_management, e cadastre o endereço de retorno OAuth abaixo. Para clientes externos, é necessário obter a aprovação da Meta. Use o mesmo aplicativo Meta, se ele já tiver as permissões necessárias.</p><div class="field"><label>URI de redirecionamento OAuth</label>'+copyBox(fb.callback)+'</div><a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener noreferrer">Abrir Meta for Developers</a></div>'+
