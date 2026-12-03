@@ -23,6 +23,10 @@
       "destination": "/api/handler?__route=/.well-known/oauth-protected-resource/api/mcp"
     },
     {
+      "source": "/api/panel/bootstrap",
+      "destination": "/api/handler?__route=/api/panel/bootstrap"
+    },
+    {
       "source": "/api/panel/read",
       "destination": "/api/handler?__route=/api/panel/read"
     },
@@ -72,5 +76,8 @@
       "path": "/api/cron/sync",
       "schedule": "0 9 * * *"
     }
+  ],
+  "regions": [
+    "gru1"
   ]
 }
