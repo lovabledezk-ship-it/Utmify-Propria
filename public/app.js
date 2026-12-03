@@ -65,9 +65,9 @@ function toast(msg, type = '') {
 
 // Short-lived private memory cache. Never persist credentials, settings,
 // webhook URLs, messages, or customer records to browser storage.
-const READ_TTL=25000,READ_LIMIT=24,readCache=new Map(),pendingReads=new Map();
+const READ_TTL=45000,READ_LIMIT=24,readCache=new Map(),pendingReads=new Map();
 const CACHE_PATHS=new Set(['/api/dashboard','/api/campaigns','/api/automation/status','/api/meta/accounts','/api/meta/profiles','/api/products','/api/expenses']);
-let readGeneration=0;
+let readGeneration=0,batchAvailable=true;
 function invalidateReads(){readGeneration++;readCache.clear();pendingReads.clear();}
 function cacheable(url){return CACHE_PATHS.has(url.split('?')[0]);}
 async function api(url, opts = {}) {
@@ -83,7 +83,14 @@ async function api(url, opts = {}) {
   if(pendingReads.has(key))return structuredClone(await pendingReads.get(key));
  }
  const request=(async()=>{
-  const r=await fetch(url,{method,headers:opts.body?{'Content-Type':'application/json'}:{},body:opts.body?JSON.stringify(opts.body):undefined,cache:'no-store'});
+  let r;
+  try{
+   const signal=method==='GET'&&typeof AbortSignal!=='undefined'&&AbortSignal.timeout?AbortSignal.timeout(12000):undefined;
+   r=await fetch(url,{method,headers:opts.body?{'Content-Type':'application/json'}:{},body:opts.body?JSON.stringify(opts.body):undefined,cache:'no-store',signal});
+  }catch(e){
+   if(e.name==='TimeoutError'||e.name==='AbortError')throw Object.assign(Error('O servidor demorou a responder. Tente novamente.'),{status:503});
+   throw e;
+  }
   const j=await r.json().catch(()=>({}));
   if(r.status===401&&!url.startsWith('/api/auth')){
    if(state.user?.id===uid){invalidateReads();state.user=null;renderAuth();}
@@ -104,13 +111,15 @@ async function api(url, opts = {}) {
 }
 async function readBatch(paths){
  const uid=state.user?.id;
+ if(!batchAvailable)return Promise.all(paths.map(p=>api(p,{fresh:true})));
  const query=new URLSearchParams({reads:JSON.stringify(paths)});
  try{
   const r=await api('/api/panel/read?'+query);
-  if(!Array.isArray(r.data)||r.data.length!==paths.length)throw Error('Resposta de painel inválida.');
+  if(!Array.isArray(r.data)||r.data.length!==paths.length)throw Object.assign(Error('Resposta de painel inválida.'),{status:400});
   return r.data;
  }catch(e){
-  if(e.status===401||e.status===403||!uid||state.user?.id!==uid)throw e;
+  if(![400,404,405].includes(e.status)||!uid||state.user?.id!==uid)throw e;
+  batchAvailable=false;
   // Compatibility fallback: ordinary authenticated reads are still supported
   // if a proxy/rewrite loses parameters or the batch endpoint is unavailable.
   return Promise.all(paths.map(p=>api(p,{fresh:true})));
@@ -209,12 +218,15 @@ function localTime(iso) {
 
 /* ================= autenticacao ================= */
 async function boot() {
+  $('#app').innerHTML='<div class="loading"><div class="spin"></div><p>Carregando Trackfy...</p></div>';
   try {
-    const me = await api('/api/auth/me');
-    invalidateReads();state.autoCheckAt=0;state.user = me.user;
+    let me;
+    try{me=await api('/api/panel/bootstrap');}catch(e){if(e.status!==404)throw e;me=await api('/api/auth/me');}
+    invalidateReads();batchAvailable=true;state.autoCheckAt=0;state.user=me.user;
     state.firstAdmin=!me.hasUsers;
-    if (!me.user) return renderAuth(!me.hasUsers && me.cadastro !== false, me.cadastro !== false);
-    await loadBasics();
+    if(!me.user)return renderAuth(!me.hasUsers&&me.cadastro!==false,me.cadastro!==false);
+    if(me.settings&&Array.isArray(me.accounts))applyBasics(me.settings,me.accounts);
+    else await loadBasics();
     renderShell();
     route();
   } catch (e) {
@@ -225,9 +237,12 @@ async function boot() {
 }
 async function loadBasics() {
   const [s, a] = await readBatch(['/api/settings','/api/meta/accounts']);
-  state.settings = s;
-  state.tz = Number.isFinite(Number(s.tz_offset))&&s.tz_offset!==''?Number(s.tz_offset):-3;
-  state.accounts = a.accounts.filter((x) => x.enabled);
+  applyBasics(s,a.accounts);
+}
+function applyBasics(s,accounts){
+  state.settings=s;
+  state.tz=Number.isFinite(Number(s.tz_offset))&&s.tz_offset!==''?Number(s.tz_offset):-3;
+  state.accounts=accounts.filter(x=>x.enabled);
   if (state.account !== 'all' && !state.accounts.some((x) => x.id === state.account)) state.account = 'all';
 }
 
@@ -318,8 +333,7 @@ function renderShell() {
   </div>`;
   $('#logout').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }); state.user = null; renderAuth(); };
   $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
-  $$('.nav a').forEach(a=>a.addEventListener('pointerenter',()=>prefetchPage(a.dataset.page),{passive:true}));
-  clearInterval(state.timer);state.timer=setInterval(()=>autoTick(),60000);setTimeout(()=>autoTick(),3000);
+  clearInterval(state.timer);state.timer=setInterval(()=>autoTick(),60000);
 }
 
 function renderFilters(show) {
@@ -365,7 +379,7 @@ function currentPage() {
 }
 async function route() {
   if (!state.user) return;
-  const renderId=++state.routeId;state.routeBusy=true;
+  const renderId=++state.routeId;state.routeBusy=true;state.lastNavAt=Date.now();
   state.charts = [];
   const k = currentPage();
   const p = PAGES[k];
@@ -404,13 +418,13 @@ async function autoSyncDue(){
   const r=await api('/api/meta/sync',{body:{automatic:true}});
   if(state.user?.id===uid&&r.results?.some(x=>!x.skipped)){
    await loadBasics();
-   if(canAutoRefresh())await route();
+   if(canAutoRefresh()&&Date.now()-state.lastNavAt>15000)await route();
   }else if(state.user?.id===uid){await loadBasics();}
  }catch(e){/* Keep navigation responsive; errors remain available in diagnostics. */}
  finally{state.syncBusy=false;}
 }
 async function autoTick(){
- if(state.autoBusy||!canAutoRefresh())return;
+ if(state.autoBusy||state.syncBusy||!canAutoRefresh())return;
  const uid=state.user.id;state.autoBusy=true;
  try{if(state.user?.id===uid)await route();}
  finally{state.autoBusy=false;}
