@@ -278,7 +278,7 @@ route('DELETE', '/api/meta/profiles/:id', async (req, res, { user, params }) => 
   send(res, 200, { ok: true });
 });
 route('GET', '/api/meta/accounts', async (req, res, { user }) => {
-  const accounts = await db.prepare(`SELECT a.id, a.name, a.currency, a.timezone, a.account_status, a.enabled, a.last_sync, a.last_error, a.profile_id, p.name AS profile_name
+  const accounts = await db.prepare(`SELECT a.id, a.name, a.currency, a.timezone, a.account_status, a.enabled, a.last_sync, a.last_error, a.sync_attempt_at, a.profile_id, p.name AS profile_name
     FROM ad_accounts a LEFT JOIN meta_profiles p ON p.id = a.profile_id AND p.user_id=a.user_id WHERE a.user_id = ? ORDER BY a.enabled DESC, a.name`).all(user.id);
   send(res, 200, { accounts });
 });
@@ -287,8 +287,9 @@ route('PUT', '/api/meta/accounts/:id', async (req, res, { user, params, body }) 
   send(res, 200, { ok: true });
 });
 route('POST', '/api/meta/sync', async (req, res, { user, body }) => {
-  const days = Math.min(90, Math.max(1, Number(body.days) || 7));
-  send(res, 200, await meta.syncUser(user.id, days));
+  const days = Math.min(90, Math.max(1, Math.floor(Number(body.days)) || 7));
+  if(body.automatic===true){const s=await getSettings(user.id);if(s.auto_sync==='0')return send(res,200,{skipped:true,results:[]});}
+  send(res, 200, await meta.syncUser(user.id, days,{automatic:body.automatic===true}));
 });
 route('POST', '/api/meta/entity/:id/status', async (req, res, { user, params, body }) => {
   try { await meta.setStatus(user.id, params.id, body.status); } catch (e) { throw new HttpError(400, e.message); }
@@ -498,9 +499,7 @@ async function handler(req,res) {
 }
 route('GET','/api/cron/sync',async(req,res)=>{
   if(!process.env.CRON_SECRET || !safeEqual(req.headers.authorization,'Bearer '+process.env.CRON_SECRET)) throw new HttpError(401,'Não autorizado.');
-  const users=await db.prepare("SELECT DISTINCT user_id FROM ad_accounts WHERE enabled=1 AND id NOT LIKE 'act_demo%'").all();
-  const results=[];
-  for(const u of users) results.push({user:u.user_id,result:await meta.syncUser(u.user_id,2)});
+  const results=await meta.syncScheduled();
   await db.prepare('DELETE FROM sessions WHERE expires < ?').run(Date.now());
   await db.prepare('DELETE FROM login_limits WHERE until_ms < ?').run(Date.now());
   await require('./lib/whatsapp').cleanup();
@@ -512,6 +511,7 @@ require('./lib/whatsapp-central').register(route,send);
 require('./lib/chatgpt-mcp').register(route,send,throttle);
 require('./lib/meta-login').register(route,send,throttle);
 require('./lib/pixels').register(route,send,throttle);
+require('./lib/automation').register(route,send);
 module.exports={handler,indexHtml};
 if(require.main===module){
   const server=http.createServer(handler);
