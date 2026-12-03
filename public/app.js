@@ -1091,7 +1091,7 @@ async function pageSettings(c) {
 
 /* ---------- WhatsApp X1 ---------- */
 const X1_STAGES={clicked:'Clique registrado',confirmed:'Conversa confirmada',negotiating:'Em negociação',lost:'Perdido',payment_pending:'Pagamento pendente',sold:'Venda aprovada',refunded:'Reembolsada',chargeback:'Chargeback',refused:'Recusada'};
-const x1state={q:'',stage:'',page:1,from:null,to:null};
+const x1state={q:'',stage:'',page:1,from:null,to:null,connection:''};
 const x1Field=(label,name,value='',placeholder='',type='text')=>'<div class="field"><label>'+esc(label)+'</label><input class="input" name="'+name+'" type="'+type+'" value="'+esc(value)+'" placeholder="'+esc(placeholder)+'"></div>';
 const x1Value=(root,name)=>$('[name="'+name+'"]',root)?.value||'';
 function x1Edit(c,l){
@@ -1115,21 +1115,117 @@ function x1Sale(c,l){
 }
 
 /* Recebimento nativo de mensagens do WhatsApp Business */
-function waConnect(c){
- modal('Conectar WhatsApp Business',
- '<div class="alert">Use um número autorizado na API oficial do WhatsApp Business (Cloud API). Não desconecte seu aplicativo atual: verifique a opção de coexistência na Meta se quiser continuar atendendo pelo celular.</div>'+
- x1Field('Nome da conexão','label','','Ex.: Atendimento UpGamer')+x1Field('Número com DDI e DDD','phone','','5551999999999','tel')+
- x1Field('Phone Number ID (ID do número)','phone_number_id','','Encontrado em WhatsApp → Configuração da API')+
- '<div class="field"><label>App Secret (chave secreta do aplicativo Meta)</label><input class="input" name="app_secret" type="password" autocomplete="off" placeholder="Configurações do app → Básico"></div>'+
- '<label class="row wa-privacy"><input type="checkbox" name="save_preview" checked> Guardar prévias das mensagens de entrada (até 500 caracteres por mensagem, por até 30 dias).</label>'+
- '<p class="muted">A chave é criptografada no servidor. Não é necessário informar sua senha do WhatsApp. O número continua sendo atendido na plataforma que você usa.</p>'+
+let waSdkPromise=null,waSdkApp=null;
+function waSdk(app){
+ if(waSdkPromise&&waSdkApp===app.app_id)return waSdkPromise;
+ waSdkApp=app.app_id;
+ waSdkPromise=new Promise((resolve,reject)=>{
+  const init=()=>{try{window.FB.init({appId:app.app_id,autoLogAppEvents:false,xfbml:false,version:app.graph_version});resolve(window.FB);}catch{reject(new Error('Não foi possível iniciar o SDK Meta.'));}};
+  if(window.FB){init();return;}
+  window.fbAsyncInit=init;
+  const script=document.createElement('script');script.src='https://connect.facebook.net/pt_BR/sdk.js';script.async=true;script.defer=true;script.crossOrigin='anonymous';
+  script.onerror=()=>reject(new Error('O SDK Meta não carregou. Confira o bloqueador de anúncios.'));
+  document.head.appendChild(script);
+  setTimeout(()=>reject(new Error('O SDK Meta demorou a responder. Recarregue a página.')),15000);
+ }).catch(e=>{waSdkPromise=null;throw e;});
+ return waSdkPromise;
+}
+function waCentralConfig(c,app){
+ const field=(label,name,val,placeholder)=>x1Field(label,name,val,placeholder);
+ modal(app?'Configurar aplicativo Meta':'Conectar Meta uma única vez',
+ '<div class="alert">Cadastre o aplicativo Meta que será usado para todos os seus números. Use um aplicativo dedicado ou confira se não há outro webhook em produção antes de alterá-lo.</div>'+
+ field('Nome do aplicativo','label',app?.label||'Meta WhatsApp','Loster Ads')+
+ (app?'<p class="muted">App ID: '+esc(app.app_id)+'</p>':field('App ID','app_id','','ID numérico em Configurações → Básico'))+
+ '<div class="field"><label>App Secret '+(app?'(opcional para trocar)':'')+'</label><input class="input" type="password" name="app_secret" autocomplete="new-password" placeholder="Chave de 32 caracteres do aplicativo"></div>'+
+ field('Configuration ID — Embedded Signup v4','config_id',app?.config_id||'','Login do Facebook para Empresas → Configurações')+
+ '<p class="muted">O Configuration ID pode ser preenchido depois. A chave fica criptografada no servidor. Nunca coloque senha do Facebook ou do WhatsApp neste campo.</p>'+
  '<a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener noreferrer">Abrir Meta for Developers ↗</a>',
- {wide:true,okText:'Salvar conexão',onOk:async bg=>{
- const body={};for(const k of ['label','phone','phone_number_id','app_secret'])body[k]=x1Value(bg,k);body.save_preview=$('[name="save_preview"]',bg).checked;
- const d=await api('/api/wa/connections',{body});await pageX1(c);
- const list=await api('/api/wa/connections'),conn=list.connections.find(k=>k.id===d.id);
- if(conn)waSetup(conn);toast('Conexão cadastrada. Falta validar na Meta.','ok');
+ {wide:true,okText:'Salvar aplicativo',onOk:async bg=>{
+  const body={};for(const k of ['label','app_id','app_secret','config_id'])body[k]=x1Value(bg,k);
+  const d=await api('/api/wa/app',{method:app?'PUT':'POST',body});await pageX1(c);waCentralSetup(d.app);toast('Aplicativo salvo','ok');
  }});
+}
+function waCentralSetup(app){
+ modal('Webhook central — configurar uma única vez',
+ '<div class="alert">Copie a URL e o token para a área Configurar webhooks do seu aplicativo Meta. O mesmo webhook receberá eventos de todos os números autorizados vinculados.</div>'+
+ '<div class="field"><label>URL de callback</label>'+copyBox(location.origin+app.callback_path)+'</div>'+
+ '<div class="field"><label>Token de verificação</label><div class="copy-row"><input class="input" type="password" readonly value="'+esc(app.verify_token)+'"><button class="btn" data-copy="'+esc(app.verify_token)+'">Copiar</button></div></div>'+
+ '<ol class="steps"><li>Clique em Verificar e salvar na Meta.</li><li>Assine o objeto WhatsApp Business Account e os campos messages e account_update. Para coexistência, a Meta também exige history, smb_app_state_sync e smb_message_echoes.</li><li>Publique o aplicativo quando estiver pronto e autorizado. Volte ao Trackfy e clique em Atualizar.</li></ol>'+
+ '<p class="muted">O Trackfy usa messages para registrar novas mensagens recebidas. Não importa o histórico nem envia mensagens. A Meta pode exigir configuração adicional de coexistência.</p><a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener noreferrer">Abrir aplicativo na Meta ↗</a>',
+ {wide:true,hideOk:true});
+}
+function waResult(c,d){
+ const results=d.result||[],count=results.reduce((n,r)=>n+r.added+r.existing,0);
+ const pending=results.some(r=>!r.subscribed);
+ const lines=results.flatMap(r=>r.phones||[]).map(p=>'<div class="row"><b>+'+esc(p.phone)+'</b><small class="muted">'+esc(p.platform_type||'Status a verificar')+' · '+esc(p.verification||'')+'</small></div>').join('');
+ modal('Resultado da autorização',
+ '<h3>'+count+' número(s) importado(s)</h3>'+lines+
+ (pending?'<div class="alert">A Meta não confirmou a inscrição de uma ou mais contas. Confira as permissões e tente autorizar novamente. Nenhum número é marcado como recebendo até chegar uma mensagem real.</div>':'<p>As contas importadas foram inscritas no webhook. Envie uma mensagem de outro telefone para validar a captura.</p>')+
+ '<p class="muted">Números novos que ainda não estejam registrados para a Cloud API precisam concluir o registro na Meta. Números em coexistência não devem ser registrados novamente. Nenhum número foi migrado ou desconectado pelo Trackfy.</p>',{wide:true,hideOk:true});
+ pageX1(c).catch(e=>toast(e.message,'err'));
+}
+function waImportManual(c,app){
+ if(!app.verified_at){waCentralSetup(app);return;}
+ modal('Importar números já autorizados',
+ '<p>Use uma conta WhatsApp empresarial (WABA) e um token empresarial autorizado no mesmo aplicativo Meta. Todos os números acessíveis dessa WABA serão importados.</p>'+
+ x1Field('ID da conta WhatsApp (WABA ID)','waba_id','','Identificador numérico no Gerenciador do WhatsApp')+
+ '<div class="field"><label>Token de acesso empresarial</label><input class="input" name="access_token" type="password" autocomplete="new-password"></div>'+
+ '<label class="row wa-privacy"><input type="checkbox" name="save_preview"> Guardar prévias de mensagens por até 30 dias</label>'+
+ '<p class="muted">O token é usado no servidor para listar e inscrever os números, sem armazenamento permanente. Permissões: whatsapp_business_management e whatsapp_business_messaging.</p>',
+ {wide:true,okText:'Importar todos os números autorizados',onOk:async bg=>{
+ const d=await api('/api/wa/app/import',{body:{waba_id:x1Value(bg,'waba_id'),access_token:x1Value(bg,'access_token'),import_all:true,save_preview:$('[name="save_preview"]',bg).checked}});waResult(c,d);
+ }});
+}
+function waEmbedded(c,app){
+ if(!app){waCentralConfig(c,null);return;}
+ if(!app.verified_at){waCentralSetup(app);return;}
+ if(!app.config_id){waCentralConfig(c,app);return;}
+ const bg=modal('Conectar WhatsApp com Facebook',
+ '<p>Autorize os números pelo fluxo oficial da Meta. Se o número já usa o WhatsApp Business, escolha a opção de conectar a conta existente, quando disponibilizada.</p>'+
+ '<div class="alert">A Meta pode desconectar dispositivos vinculados e alterar alguns recursos do aplicativo durante a coexistência. Leia as condições antes de confirmar. O Trackfy não solicita a sua senha, não importa conversas antigas e não envia mensagens.</div>'+
+ '<label class="row wa-privacy"><input type="checkbox" name="save_preview"> Guardar prévias de mensagens de entrada por até 30 dias</label>'+
+ '<label class="row wa-privacy"><input type="checkbox" name="import_all" checked> Importar todos os números autorizados da conta selecionada</label>'+
+ '<div id="wa-sdk-state" class="muted">Carregando autorização da Meta...</div>'+
+ '<button type="button" id="wa-sdk-start" class="btn primary" style="width:100%;margin-top:12px;background:#1877f2;border-color:#1877f2" disabled>Continuar com Facebook</button>'+
+ '<p class="muted">Caso a Meta não ofereça a opção de coexistência, não migre o número sem avaliar o impacto no atendimento.</p>',
+ {wide:true,hideOk:true});
+ const button=$('#wa-sdk-start',bg),status=$('#wa-sdk-state',bg);
+ waSdk(app).then(FB=>{
+  if(!bg.isConnected)return;status.textContent='Autorização pronta.';button.disabled=false;
+  button.onclick=()=>{
+   button.disabled=true;status.textContent='Conclua a autorização na janela da Meta.';
+   let eventData=null,ticket=null,complete=false,timeout;
+   const options={save_preview:$('[name="save_preview"]',bg).checked,import_all:$('[name="import_all"]',bg).checked};
+   const stop=()=>{window.removeEventListener('message',onEvent);clearTimeout(timeout);};
+   const fail=e=>{if(complete)return;complete=true;stop();if(bg.isConnected){status.textContent=e;button.disabled=false;}};
+   const finish=async()=>{
+    if(complete||!ticket||!eventData)return;
+    const d=eventData.data||{};
+    if(!d.waba_id&&!(Array.isArray(d.waba_ids)&&d.waba_ids.length)){fail('A Meta não retornou uma conta WhatsApp. Tente novamente.');return;}
+    if(!options.import_all&&!d.phone_number_id){fail('O fluxo não retornou um número específico. Autorize novamente com a importação de todos os números.');return;}
+    complete=true;stop();if(bg.isConnected)status.textContent='Importando números autorizados...';
+    try{const r=await api('/api/wa/app/import',{body:{ticket,waba_id:d.waba_id,waba_ids:d.waba_ids,phone_number_id:d.phone_number_id,...options}});bg.remove();waResult(c,r);}
+    catch(e){if(bg.isConnected){status.textContent=e.message;button.disabled=false;}}
+   };
+   function onEvent(e){
+    let host;try{const u=new URL(e.origin);if(u.protocol!=='https:')return;host=u.hostname;}catch{return;}
+    if(host!=='facebook.com'&&!host.endsWith('.facebook.com'))return;
+    let d;try{d=typeof e.data==='string'?JSON.parse(e.data):e.data;}catch{return;}
+    if(d?.type!=='WA_EMBEDDED_SIGNUP')return;
+    if(['FINISH','FINISH_ONLY_WABA','FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING','FINISH_GRANT_ONLY_API_ACCESS'].includes(d.event)){eventData=d;finish();}
+    else if(d.event==='CANCEL')fail('Autorização cancelada. Você pode tentar novamente.');
+    else if(d.event==='ERROR')fail('A Meta retornou um erro na autorização. Confira seu aplicativo.');
+   }
+   window.addEventListener('message',onEvent);timeout=setTimeout(()=>fail('A autorização expirou. Tente novamente.'),10*60000);
+   try{FB.login(async response=>{
+    if(complete)return;
+    const code=response?.authResponse?.code;if(!code){fail('A autorização não foi concluída. Clique em Finalizar na janela da Meta.');return;}
+    // Exchange immediately: the Meta code expires in about 30 seconds.
+    try{const r=await api('/api/wa/app/exchange',{body:{code}});ticket=r.ticket;finish();}
+    catch(e){fail(e.message);}
+   },{config_id:app.config_id,response_type:'code',override_default_response_type:true,extras:{setup:{},featureType:'whatsapp_business_app_onboarding'}});}catch(e){fail('Não foi possível abrir a autorização Meta. Confira as configurações de OAuth.');}
+  };
+ }).catch(e=>{if(bg.isConnected)status.textContent=e.message;});
 }
 function waSetup(conn){
  const callback=location.origin+conn.callback_path;
@@ -1145,7 +1241,7 @@ function waSetup(conn){
 function waSettings(c,conn){
  modal('Configurar '+conn.label,
  '<label class="row wa-privacy"><input type="checkbox" name="save_preview" '+(conn.save_preview?'checked':'')+'> Guardar prévias por até 30 dias</label>'+
- '<div class="field"><label>Novo App Secret (opcional, somente para atualização)</label><input class="input" type="password" name="app_secret" autocomplete="off"></div>'+
+ (conn.app_ref?'':'<div class="field"><label>Novo App Secret (opcional, somente para atualização)</label><input class="input" type="password" name="app_secret" autocomplete="new-password"></div>')+
  '<p class="muted">Desativar prévias impede novos textos de serem armazenados. As prévias antigas seguem a retenção. Trocar o App Secret exige verificar novamente o webhook.</p>',
  {onOk:async bg=>{await api('/api/wa/connections/'+conn.id,{method:'PUT',body:{save_preview:$('[name="save_preview"]',bg).checked,app_secret:x1Value(bg,'app_secret')}});await pageX1(c);toast('Configurações salvas','ok');}});
 }
@@ -1158,26 +1254,28 @@ async function waMessages(l){
 }
 async function pageX1(c){
  const x=x1state,today=ymd(todayLocal());x.from||=today;x.to||=today;
- const [data,conns]=await Promise.all([api('/api/wa/report?'+new URLSearchParams({from:x.from,to:x.to,q:x.q,stage:x.stage,page:x.page})),api('/api/wa/connections')]);
+ const [data,conns,central]=await Promise.all([api('/api/wa/report?'+new URLSearchParams({from:x.from,to:x.to,q:x.q,stage:x.stage,page:x.page,connection:x.connection||''})),api('/api/wa/connections'),api('/api/wa/app')]);
  if(currentPage()!=='x1')return;
- const k=data.summary,connections=conns.connections,active=connections.filter(v=>v.enabled&&v.last_event_at).length;
+ const app=central.app,k=data.summary,connections=conns.connections,active=connections.filter(v=>v.enabled&&v.last_event_at).length;
  const stageOpts=Object.entries(X1_STAGES).filter(([s])=>s!=='clicked');
  const source=l=>l.wa_source_type==='ad'?'Meta Ads':l.wa_source_type==='post'?'Post Meta':'Sem origem de anúncio';
- const connectionStatus=v=>!v.enabled?'Pausada':v.last_event_at?'Recebendo mensagens':v.verified_at?'Webhook verificado · aguardando mensagem':'Aguardando verificação na Meta';
+ const connectionStatus=v=>!v.enabled?'Pausada':v.last_event_at?'Recebendo mensagens':(v.app_ref?app?.verified_at:v.verified_at)?'Aguardando mensagem':'Aguardando verificação na Meta';
  c.innerHTML='<div class="x1-head"><div><h2>WhatsApp X1</h2><p class="muted">Recebimento direto das mensagens e atribuição das vendas aos anúncios, sem links de rastreamento.</p></div><button class="btn primary" id="wanew">'+icon('plus')+' Conectar WhatsApp</button></div>'+
+ '<div class="card x1-section wa-connections"><div class="row"><h3>Integração central Meta</h3><div class="grow"></div><span class="badge '+(app?.verified_at?'approved':'pending')+'">'+(app?.verified_at?'Webhook verificado':'Configuração pendente')+'</span></div>'+(app?'<p><b>'+esc(app.label)+'</b> · App ID '+esc(app.app_id)+'</p><p class="muted">'+(app.config_id?'Embedded Signup configurado':'Configuration ID pendente')+'</p><div class="row"><button class="btn sm" id="wacentral">Configurar Meta</button><button class="btn sm" id="wacallback">Webhook central</button><button class="btn sm" id="waimport">Importar números autorizados</button></div>':'<p class="muted">Cadastre um único aplicativo Meta e reutilize o webhook para todos os números.</p><button class="btn primary" id="wacentral">Configurar Meta</button>')+'</div>'+
  '<div class="card x1-section wa-connections"><div class="row"><h3>Conexões WhatsApp Business</h3><div class="grow"></div><span class="badge '+(active?'approved':'pending')+'">'+num(active)+' recebendo</span></div>'+
- (connections.length?'<div class="wa-connection-grid">'+connections.map((v,i)=>'<div class="wa-connection"><div class="row"><b>'+esc(v.label)+'</b><div class="grow"></div><span class="badge '+(v.enabled&&v.last_event_at?'approved':'pending')+'">'+esc(connectionStatus(v))+'</span></div><p class="muted">+'+esc(v.phone)+' · ID '+esc(v.phone_number_id)+'</p><small class="dim">'+(v.last_event_at?'Último evento: '+esc(localTime(v.last_event_at)):'Nenhuma mensagem recebida ainda')+'</small><div class="row" style="margin-top:12px"><button class="btn sm" data-wasetup="'+i+'">Configurar webhook</button><button class="btn sm" data-waedit="'+i+'">Configurações</button><button class="btn sm" data-watoggle="'+i+'">'+(v.enabled?'Pausar':'Ativar')+'</button></div></div>').join('')+'</div>':'<div class="empty"><h4>Conecte seu número de WhatsApp Business</h4><p>O Trackfy captará mensagens recebidas pela API oficial após a autorização na Meta.</p><button class="btn primary" id="wastart">Conectar meu WhatsApp</button></div>')+'</div>'+
- '<div class="row x1-filter" style="margin-top:18px"><label>De <input type="date" class="input" id="x1from" value="'+esc(x.from)+'"></label><label>Até <input type="date" class="input" id="x1to" value="'+esc(x.to)+'"></label><button class="btn" id="x1apply">'+icon('refresh')+' Atualizar</button></div>'+
+ (connections.length?'<div class="wa-connection-grid">'+connections.map((v,i)=>'<div class="wa-connection"><div class="row"><b>'+esc(v.label)+'</b><div class="grow"></div><span class="badge '+(v.enabled&&v.last_event_at?'approved':'pending')+'">'+esc(connectionStatus(v))+'</span></div><p class="muted">+'+esc(v.phone)+' · ID '+esc(v.phone_number_id)+'</p><small class="dim">'+(v.last_event_at?'Último evento: '+esc(localTime(v.last_event_at)):'Nenhuma mensagem recebida ainda')+'</small><div class="row" style="margin-top:12px">'+(!v.app_ref?'<button class="btn sm" data-wasetup="'+i+'">Configurar webhook antigo</button>':'')+'<button class="btn sm" data-waedit="'+i+'">Configurações</button><button class="btn sm" data-watoggle="'+i+'">'+(v.enabled?'Pausar':'Ativar')+'</button></div></div>').join('')+'</div>':'<div class="empty"><h4>Conecte seu número de WhatsApp Business</h4><p>Conecte o aplicativo Meta e autorize seus números usando o Embedded Signup oficial.</p><button class="btn primary" id="wastart">Conectar meu WhatsApp</button></div>')+'</div>'+
+ '<div class="row x1-filter" style="margin-top:18px"><label>De <input type="date" class="input" id="x1from" value="'+esc(x.from)+'"></label><label>Até <input type="date" class="input" id="x1to" value="'+esc(x.to)+'"></label><label>Número <select class="input" id="wafilter"><option value="">Todos os números</option>'+connections.map(v=>'<option value="'+esc(v.id)+'" '+(x.connection===v.id?'selected':'')+'>'+esc(v.label)+' · +'+esc(v.phone)+'</option>').join('')+'</select></label><button class="btn" id="x1apply">'+icon('refresh')+' Atualizar</button></div>'+
  '<div class="grid kpis">'+kpi('Mensagens recebidas',num(k.messages),{ico:'chat',hint:'Eventos reais recebidos do WhatsApp'})+kpi('Novos atendimentos',num(k.leads),{ico:'check',hint:num(k.ad_leads)+' com origem Meta Ads'})+kpi('Vendas aprovadas',num(k.sold),{ico:'cart',hint:'Conversão: '+pct(k.leads?k.sold/k.leads:null)})+kpi('Faturamento bruto',money(k.revenue),{ico:'money',klass:'hl big',hint:num(k.pending)+' pagamento(s) pendente(s)'})+'</div>'+
- '<div class="card x1-section"><h3>Desempenho por anúncio</h3><p class="muted">A origem é identificada pelo ID de anúncio enviado no primeiro contato. O custo usa o gasto sincronizado do Meta para o anúncio e período selecionados.</p>'+
+ '<div class="card x1-section"><h3>Desempenho por anúncio</h3><p class="muted">A origem é identificada pelo ID de anúncio enviado no primeiro contato. O custo usa o gasto total sincronizado do anúncio no período (não dividido por número).</p>'+
  (data.ads.length?'<div class="table-wrap"><table><thead><tr><th class="l">Anúncio / campanha</th><th>Atendimentos</th><th>Gasto</th><th>Custo/atendimento</th><th>Vendas</th><th>Faturamento</th></tr></thead><tbody>'+data.ads.map(a=>'<tr><td class="l"><b>'+esc(a.ad_name||a.ad_id||'ID não informado')+'</b><br><small class="dim">'+esc(a.campaign_name||'Campanha não sincronizada')+'</small></td><td>'+num(a.leads)+'</td><td>'+money(a.spend)+'</td><td>'+money(a.spend==null||!a.leads?null:a.spend/a.leads)+'</td><td>'+num(a.sold)+'</td><td>'+money(a.revenue)+'</td></tr>').join('')+'</tbody></table></div>':'<div class="empty"><h4>Nenhum atendimento de anúncio no período</h4><p>Os dados aparecem conforme o Meta enviar a origem do anúncio.</p></div>')+'</div>'+
  '<div class="card x1-section"><h3>Atendimentos recebidos</h3><p class="muted">Acompanhe os contatos reais. Abra as mensagens e vincule o pagamento quando fechar a venda.</p>'+
  '<div class="row"><input class="input" id="x1q" style="max-width:340px" placeholder="Nome, telefone, código ou ID do anúncio" value="'+esc(x.q)+'"><select class="input" id="x1stage" style="width:auto"><option value="">Todas as etapas</option>'+stageOpts.map(([s,n])=>'<option value="'+s+'" '+(x.stage===s?'selected':'')+'>'+n+'</option>').join('')+'</select><button class="btn" id="x1search">Buscar</button></div>'+
  (data.leads.length?'<div class="table-wrap" style="margin-top:16px"><table><thead><tr><th class="l">Cliente / última mensagem</th><th class="l">Origem / anúncio</th><th>Mensagens</th><th class="l">Etapa</th><th>Valor</th><th class="l">Ações</th></tr></thead><tbody>'+data.leads.map((l,i)=>'<tr><td class="l"><b>'+esc(l.alias||l.wa_contact_id||l.code)+'</b><br><small class="dim">'+esc(l.wa_contact_id||'')+' · '+esc(l.connection_label)+'</small><br><small>'+esc(l.preview||'Prévia não disponível')+'</small><br><small class="dim">'+esc(localTime(l.wa_last_message_at))+'</small></td><td class="l">'+esc(source(l))+'<br><small>'+esc(l.ad_name||l.wa_source_id||'—')+'</small><br><small class="dim">'+esc(l.campaign_name||'')+'</small></td><td>'+num(l.wa_message_count)+'</td><td class="l"><span class="badge '+(l.status==='sold'?'approved':l.status==='payment_pending'?'pending':'')+'">'+esc(l.status==='confirmed'?'Novo atendimento':X1_STAGES[l.status]||l.status)+'</span></td><td>'+money(l.order_amount)+'</td><td class="l"><div class="row"><button class="btn sm" data-wamessages="'+i+'">Mensagens</button>'+(!l.order_id?'<button class="btn sm" data-x1edit="'+i+'">Etapa</button><button class="btn sm primary" data-x1sale="'+i+'">Venda</button>':'<small>'+esc(l.platform)+' · '+esc(l.external_id)+'</small>')+'</div></td></tr>').join('')+'</tbody></table></div><div class="pager"><span>'+num(data.total)+' atendimentos · Página '+data.page+' de '+data.pages+'</span><div class="row"><button id="x1prev" class="btn sm" '+(data.page<=1?'disabled':'')+'>Anterior</button><button id="x1next" class="btn sm" '+(data.page>=data.pages?'disabled':'')+'>Próxima</button></div></div>':'<div class="empty"><h4>Nenhuma mensagem recebida no filtro</h4><p>Conecte e autorize seu WhatsApp Business para iniciar a captura.</p></div>')+
  '</div><p class="muted x1-note">O painel conta mensagens por data de envio, e novos atendimentos e vendas pelo início da conversa. Conversas sem referência do Meta não recebem atribuição inventada. Só as novas mensagens após a autorização são capturadas; não há importação de histórico. Vendas dependem de confirmação ou pedido vinculado. O Trackfy não envia mensagens automaticamente.</p>';
- $('#wanew',c).onclick=()=>waConnect(c);$('#wastart',c)?.addEventListener('click',()=>waConnect(c));
- const refresh=()=>{x.from=$('#x1from',c).value;x.to=$('#x1to',c).value;x.q=$('#x1q',c).value.trim();x.stage=$('#x1stage',c).value;x.page=1;pageX1(c).catch(e=>toast(e.message,'err'));};
- $('#x1apply',c).onclick=refresh;$('#x1search',c).onclick=refresh;$('#x1q',c).onkeydown=e=>{if(e.key==='Enter')refresh();};$('#x1stage',c).onchange=refresh;
+ $('#wanew',c).onclick=()=>waEmbedded(c,app);$('#wastart',c)?.addEventListener('click',()=>waEmbedded(c,app));
+ $('#wacentral',c).onclick=()=>waCentralConfig(c,app);$('#wacallback',c)?.addEventListener('click',()=>waCentralSetup(app));$('#waimport',c)?.addEventListener('click',()=>waImportManual(c,app));
+ const refresh=()=>{x.from=$('#x1from',c).value;x.to=$('#x1to',c).value;x.connection=$('#wafilter',c).value;x.q=$('#x1q',c).value.trim();x.stage=$('#x1stage',c).value;x.page=1;pageX1(c).catch(e=>toast(e.message,'err'));};
+ $('#x1apply',c).onclick=refresh;$('#wafilter',c).onchange=refresh;$('#x1search',c).onclick=refresh;$('#x1q',c).onkeydown=e=>{if(e.key==='Enter')refresh();};$('#x1stage',c).onchange=refresh;
  $('#x1prev',c)?.addEventListener('click',()=>{x.page--;pageX1(c).catch(e=>toast(e.message,'err'));});$('#x1next',c)?.addEventListener('click',()=>{x.page++;pageX1(c).catch(e=>toast(e.message,'err'));});
  $$('[data-wasetup]',c).forEach(b=>b.onclick=()=>waSetup(connections[Number(b.dataset.wasetup)]));
  $$('[data-waedit]',c).forEach(b=>b.onclick=()=>waSettings(c,connections[Number(b.dataset.waedit)]));
