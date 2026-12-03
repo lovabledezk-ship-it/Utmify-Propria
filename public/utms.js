@@ -75,10 +75,12 @@
     for (var j = 0; j < forms.length; j++) {
       var f = forms[j];
       if(window.TRACKFY_CONSENT===false||!allowedUrl(f.getAttribute('action')||window.location.href))continue;
+      var overrides=f.querySelectorAll('[formaction]');
+      if(Array.prototype.some.call(overrides,function(btn){return !allowedUrl(btn.getAttribute('formaction')||window.location.href);}))continue;
       KEYS.forEach(function (k) {
         if (!params[k] || f.querySelector('input[name="' + k + '"]')) return;
         var inp = document.createElement('input');
-        inp.type = 'hidden'; inp.name = k; inp.value = params[k];
+        inp.type = 'hidden'; inp.name = k; inp.value = params[k]; inp.setAttribute('data-trackfy-utm','1');
         f.appendChild(inp);
       });
     }
@@ -92,6 +94,10 @@
     if (a) { var h = a.getAttribute('href'); var nh = decorate(h); if (nh !== h) a.setAttribute('href', nh); }
   }, true);
 
+  document.addEventListener('submit',function(e){
+    var f=e.target,action=e.submitter&&e.submitter.hasAttribute('formaction')?e.submitter.getAttribute('formaction'):f.getAttribute('action');
+    if(window.TRACKFY_CONSENT===false||!allowedUrl(action||window.location.href))Array.prototype.forEach.call(f.querySelectorAll('[data-trackfy-utm]'),function(inp){inp.remove();});
+  },true);
   window.Rastreio = { params: params, decorate: decorate, refresh: function () { run(document); } };
 
   function start() {
