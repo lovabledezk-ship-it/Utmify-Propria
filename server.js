@@ -454,6 +454,7 @@ route('GET','/api/cron/sync',async(req,res)=>{
   await db.prepare('DELETE FROM login_limits WHERE until_ms < ?').run(Date.now());
   send(res,200,{ok:true,results});
 },{auth:false});
+require('./lib/x1').register(route,send);
 module.exports={handler,indexHtml};
 if(require.main===module){
   const server=http.createServer(handler);
