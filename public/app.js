@@ -961,7 +961,7 @@ Content-Type: application/json
   };
   $('#addProfile',c).onclick=e=>facebookLogin(e.currentTarget);
   $('#addProfileManual',c).onclick=profileModal;
-  $('[data-reprof]',c).forEach(b=>b.onclick=()=>b.dataset.connection==='facebook'?facebookLogin(b,Number(b.dataset.reprof)):profileModal());
+  $$('[data-reprof]',c).forEach(b=>b.onclick=()=>b.dataset.connection==='facebook'?facebookLogin(b,Number(b.dataset.reprof)):profileModal());
   $$('[data-delprof]', c).forEach((b) => b.onclick = () => modal('Remover perfil', '<p>As contas deste perfil deixarão de ser sincronizadas. Os dados já importados continuam salvos.</p>', {
     okText: 'Remover', onOk: async () => { await api(`/api/meta/profiles/${b.dataset.delprof}`, { method: 'DELETE' }); await loadBasics(); reload(); },
   }));
@@ -989,8 +989,8 @@ Content-Type: application/json
     <div class="field"><label>Nome (opcional)</label><input class="input" id="in" placeholder="Ex.: Checkout WhatsApp"></div><label class="row"><input type="checkbox" id="x1gatewayNew"> Recebe somente pagamentos X1 — ativar correspondência por telefone</label><p class="muted">Para qualquer integração, a referência de atendimento é a forma mais segura. Use a opção genérica apenas se o webhook fornecer pedido, status, valor, telefone e data em um formato reconhecido.</p>`, {
     okText: 'Criar', onOk: async (m) => { await api('/api/integrations', { body: { platform: $('#ip', m).value, name: $('#in', m).value, x1_phone_match: $('#x1gatewayNew',m).checked } }); toast('Integração criada! Copie a URL e cole na plataforma.', 'ok'); reload(); },
   });
-  $('[data-x1gateway]',c).forEach(t=>t.onchange=async()=>{const enabled=t.checked;t.disabled=true;try{await api('/api/integrations/'+t.dataset.x1gateway+'/x1',{method:'PUT',body:{enabled}});toast(enabled?'Vínculo automático por telefone ativado nesta integração X1.':'Vínculo por telefone desativado. Referências continuam funcionando.','ok');}catch(e){t.checked=!enabled;toast(e.message,'err');}finally{t.disabled=false;}});
-  $('[data-delinteg]', c).forEach((b) => b.onclick = () => modal('Excluir integração', '<p>A URL deixará de receber vendas. As vendas já recebidas continuam salvas.</p>', {
+  $$('[data-x1gateway]',c).forEach(t=>t.onchange=async()=>{const enabled=t.checked;t.disabled=true;try{await api('/api/integrations/'+t.dataset.x1gateway+'/x1',{method:'PUT',body:{enabled}});toast(enabled?'Vínculo automático por telefone ativado nesta integração X1.':'Vínculo por telefone desativado. Referências continuam funcionando.','ok');}catch(e){t.checked=!enabled;toast(e.message,'err');}finally{t.disabled=false;}});
+  $$('[data-delinteg]', c).forEach((b) => b.onclick = () => modal('Excluir integração', '<p>A URL deixará de receber vendas. As vendas já recebidas continuam salvas.</p>', {
     okText: 'Excluir', onOk: async () => { await api(`/api/integrations/${b.dataset.delinteg}`, { method: 'DELETE' }); reload(); },
   }));
   $('#saveCapi', c).onclick = async () => {
@@ -1310,8 +1310,8 @@ async function pageX1(c){
  $$('[data-watoggle]',c).forEach(b=>b.onclick=async()=>{const v=connections[Number(b.dataset.watoggle)];b.disabled=true;try{await api('/api/wa/connections/'+v.id,{method:'PUT',body:{enabled:!v.enabled}});await pageX1(c);}catch(e){toast(e.message,'err');b.disabled=false;}});
  $$('[data-wamessages]',c).forEach(b=>b.onclick=()=>waMessages(data.leads[Number(b.dataset.wamessages)]).catch(e=>toast(e.message,'err')));
  $$('[data-x1edit]',c).forEach(b=>b.onclick=()=>x1Edit(c,data.leads[Number(b.dataset.x1edit)]));
- $('[data-x1ref]',c).forEach(b=>b.onclick=()=>{const l=data.leads[Number(b.dataset.x1ref)];modal('Referência de pagamento','<p>Informe esta referência no campo tracking.x1_lead_code ou external_reference da cobrança/checkout, se a integração repassar esse campo no webhook. Use a mesma referência para todos os eventos deste pedido.</p>'+copyBox(l.code)+'<p class="muted">Não é um link nem uma cobrança PIX. O pagamento deve ser criado no seu gateway. O Trackfy recebe e vincula o status automaticamente.</p>',{hideOk:true});});
- $('[data-x1sale]',c).forEach(b=>b.onclick=()=>x1Sale(c,data.leads[Number(b.dataset.x1sale)]));
+ $$('[data-x1ref]',c).forEach(b=>b.onclick=()=>{const l=data.leads[Number(b.dataset.x1ref)];modal('Referência de pagamento','<p>Informe esta referência no campo tracking.x1_lead_code ou external_reference da cobrança/checkout, se a integração repassar esse campo no webhook. Use a mesma referência para todos os eventos deste pedido.</p>'+copyBox(l.code)+'<p class="muted">Não é um link nem uma cobrança PIX. O pagamento deve ser criado no seu gateway. O Trackfy recebe e vincula o status automaticamente.</p>',{hideOk:true});});
+ $$('[data-x1sale]',c).forEach(b=>b.onclick=()=>x1Sale(c,data.leads[Number(b.dataset.x1sale)]));
 }
 
 async function pageAdmin(c){
