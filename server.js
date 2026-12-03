@@ -250,7 +250,7 @@ route('GET', '/api/campaigns', async (req, res, { user, query }) => {
 
 // Meta Ads
 route('GET', '/api/meta/profiles', async (req, res, { user }) => {
-  const profiles = await db.prepare('SELECT id, name, fb_user_id, created_at FROM meta_profiles WHERE user_id = ?').all(user.id);
+  const profiles = await db.prepare('SELECT id, name, fb_user_id, created_at, connection_type, oauth_expires_ms FROM meta_profiles WHERE user_id = ?').all(user.id);
   send(res, 200, { profiles });
 });
 route('POST', '/api/meta/profiles', async (req, res, { user, body }) => {
@@ -260,7 +260,7 @@ route('POST', '/api/meta/profiles', async (req, res, { user, body }) => {
   try { info = await meta.fetchProfile(token); } catch (e) { throw new HttpError(400, `Token inválido: ${e.message}`); }
   const existing = await db.prepare('SELECT id FROM meta_profiles WHERE user_id = ? AND fb_user_id = ?').get(user.id, info.me.id);
   let id;
-  if (existing) { await db.prepare('UPDATE meta_profiles SET token = ?, name = ? WHERE id = ?').run(token, info.me.name, existing.id); id = existing.id; }
+  if (existing) { await db.prepare('UPDATE meta_profiles SET token = ?, name = ?, connection_type = \'manual\', oauth_expires_ms = NULL WHERE id = ? AND user_id = ?').run(token, info.me.name, existing.id, user.id); id = existing.id; }
   else id = Number((await db.prepare('INSERT INTO meta_profiles (user_id, name, token, fb_user_id, created_at) VALUES (?, ?, ?, ?, ?)').run(user.id, info.me.name, token, info.me.id, new Date().toISOString())).lastInsertRowid);
   await meta.saveAccounts(user.id, id, info.accounts);
   send(res, 200, { ok: true, profile: { id, name: info.me.name }, accounts: info.accounts.length });
@@ -497,6 +497,7 @@ require('./lib/x1').register(route,send);
 require('./lib/whatsapp').register(route,send);
 require('./lib/whatsapp-central').register(route,send);
 require('./lib/chatgpt-mcp').register(route,send,throttle);
+require('./lib/meta-login').register(route,send,throttle);
 module.exports={handler,indexHtml};
 if(require.main===module){
   const server=http.createServer(handler);
