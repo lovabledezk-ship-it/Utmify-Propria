@@ -374,8 +374,9 @@ route('POST', '/api/v1/orders', async (req, res, { body }) => {
   if(body.gateway_fee_cents!=null&&(!Number.isSafeInteger(body.gateway_fee_cents)||body.gateway_fee_cents<0)) throw new HttpError(400,'Taxa inválida.');
   const o = normalizeOrder('api', body);
   const platform = String(body.platform || 'api').toLowerCase().replace(/[^a-z0-9_-]/g, '') || 'api';
-  const { order, becameApproved } = upsertOrder(u.id, platform, o, null, body);
-  if (becameApproved) sendPurchaseToCapi(u.id, order).catch(() => {});
+  if(platform==='demo'||platform.length>64) throw new HttpError(400,'Plataforma inválida.');
+  const { order, becameApproved } = await upsertOrder(u.id, platform, o, null, body);
+  if (becameApproved) await sendPurchaseToCapi(u.id, order).catch(() => {});
   send(res, 200, { ok: true, order_id: order.id, status: order.status });
 }, { auth: false });
 
@@ -416,7 +417,7 @@ async function handler(req,res) {
     url.searchParams.delete('__route');
   }
   if (url.pathname==='/api/health' && req.method==='GET') {
-    try { await db.prepare('SELECT 1 AS ok').get(); return send(res,200,{ok:true,database:true}); }
+    try { await db.prepare('SELECT 1 AS ok FROM users LIMIT 1').get(); return send(res,200,{ok:true,database:true}); }
     catch { return send(res,503,{ok:false,database:false}); }
   }
   if (['POST','PUT','DELETE','PATCH'].includes(req.method) && req.headers.origin && !url.pathname.startsWith('/webhook/') && url.pathname!='/api/v1/orders') {
