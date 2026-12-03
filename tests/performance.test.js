@@ -22,6 +22,14 @@ test('Performance: leitura em lote autentica uma vez, limita rotas e mantém iso
   assert.equal((await fetch(url(['/api/cron/sync']),{headers:{cookie:'sid=fixture'}})).status,400);
   assert.equal((await fetch(url(['/api/meta/accounts','/api/meta/accounts']),{headers:{cookie:'sid=fixture'}})).status,400);
   assert.equal((await fetch(url(['/api/meta/accounts']))).status,401);
+  // Simulate the Vercel rewrite and a wildcard parameter added by a proxy.
+  const rewritten=base+'/api/handler?'+new URLSearchParams({__route:'/api/panel/read',path:'panel/read',reads:JSON.stringify(['/api/meta/accounts','/api/meta/profiles'])});
+  r=await fetch(rewritten,{headers:{cookie:'sid=fixture'}});
+  assert.equal(r.status,200);assert.deepEqual(await r.json(),{data:[{accounts:[]},{profiles:[]}]});
+  for(const reads of ['[null]','{}','not-json','["/api/meta/accounts","/api/meta/accounts"]','["/api/cron/sync"]']){
+   assert.equal((await fetch(base+'/api/panel/read?'+new URLSearchParams({reads}),{headers:{cookie:'sid=fixture'}})).status,400);
+  }
+
  }finally{await new Promise(r=>srv.close(r));}
 });
 test('Performance: cache privado deduplica consultas e invalida ao salvar, não guarda token ou pedidos',async()=>{
@@ -38,4 +46,25 @@ test('Performance: cache privado deduplica consultas e invalida ao salvar, não 
  await ctx.api('/api/settings',{method:'PUT',body:{}});await ctx.api('/api/dashboard?from=2026-12-03');assert.equal(calls,7);
  ctx.state.user={id:8};await ctx.api('/api/dashboard?from=2026-12-03');assert.equal(calls,8);
  ctx.clear();await ctx.api('/api/dashboard?from=2026-12-03');assert.equal(calls,9);
+});
+
+test('Performance: painel abre com fallback autenticado se agrupamento falhar',async()=>{
+ const src=fs.readFileSync(require('node:path').join(__dirname,'../public/app.js'),'utf8');
+ const start=src.indexOf('const READ_TTL='),end=src.indexOf('\nfunction modal(',start);
+ let calls=[],status=400;
+ const ctx=vm.createContext({state:{user:{id:7}},structuredClone,URLSearchParams,fetch:async url=>{
+  calls.push(url);
+  if(url.startsWith('/api/panel/read?')){
+   const q=new URLSearchParams(url.split('?')[1]);
+   assert.deepEqual(JSON.parse(q.get('reads')),['/api/settings','/api/meta/accounts']);
+   return {ok:false,status,json:async()=>({error:'Consulta de painel inválida.'})};
+  }
+  return {ok:true,status:200,json:async()=>url==='/api/settings'?{tz_offset:'-3'}:{accounts:[]}};
+ },renderAuth(){}});
+ vm.runInContext(src.slice(start,end)+'\nthis.batch=readBatch;',ctx);
+ const data=await ctx.batch(['/api/settings','/api/meta/accounts']);
+ assert.equal(data[0].tz_offset,'-3');assert.equal(data[1].accounts.length,0);assert.equal(calls.length,3);
+ calls=[];status=403;
+ await assert.rejects(ctx.batch(['/api/settings','/api/meta/accounts']),e=>e.status===403);
+ assert.equal(calls.length,1);
 });
