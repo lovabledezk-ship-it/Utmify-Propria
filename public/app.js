@@ -228,6 +228,7 @@ const PAGES = {
   campanhas: { title: 'Campanhas', icon: 'ads', render: pageCampaigns, filters: true },
   vendas: { title: 'Vendas', icon: 'cart', render: pageOrders, filters: true },
   x1: { title: 'WhatsApp X1', icon: 'chat', render: pageX1 },
+  chatgpt: { title: 'ChatGPT', icon: 'chat', render: pageChatGPT },
   utms: { title: 'UTMs', icon: 'link', render: pageUtms },
   integracoes: { title: 'Integrações', icon: 'plug', render: pageIntegrations },
   taxas: { title: 'Taxas e Custos', icon: 'percent', render: pageTaxes },
@@ -246,7 +247,7 @@ function renderShell() {
         <div class="nav-label">Análise</div>
         ${['dashboard', 'campanhas', 'vendas'].map(nav).join('')}
         <div class="nav-label">Rastreamento</div>
-        ${['x1', 'utms', 'integracoes'].map(nav).join('')}
+        ${['x1', 'utms', 'integracoes', 'chatgpt'].map(nav).join('')}
         <div class="nav-label">Conta</div>
         ${['taxas', 'config'].map(nav).join('')}
         ${u.role==='admin'?'<div class="nav-label">Plataforma</div>'+nav('admin'):''}
@@ -1312,5 +1313,38 @@ async function pageAdmin(c){
  }});
 }
 function waRefresh(c){return currentPage()==='admin'?pageAdmin(c):pageX1(c);}
+
+async function pageChatGPT(c){
+ const d=await api('/api/chatgpt');if(currentPage()!=='chatgpt')return;
+ const focus=new URLSearchParams(location.hash.split('?')[1]||'').get('proposal');
+ const current=Date.now(),labels={ready:'Aguardando aprovação',sending:'Enviando',done:'Concluída',uncertain:'Não confirmada',cancelled:'Cancelada'};
+ const actionNames={status:'Alterar status',budget:'Alterar orçamento diário',campaign:'Criar campanha pausada',pixel:'Criar pixel'};
+ const formatMoney=(n,currency)=>{if(!Number.isFinite(n))return 'Não informado';try{return new Intl.NumberFormat('pt-BR',{style:'currency',currency:currency||'BRL'}).format(n/100);}catch{return (n/100).toFixed(2)+' '+(currency||'');}};
+ const ready=d.proposals.filter(p=>p.state==='ready'&&p.expires_ms>current);
+ const count=d.grants.filter(g=>!g.revoked&&g.refresh_expires>current).length;
+ const endpoint='https://trackfy-nu.vercel.app/api/mcp';
+ const detail=p=>{
+  const b=p.payload;return '<b>'+esc(b.name)+'</b><p class="muted" style="margin:4px 0">Conta: '+esc(b.account_name)+' · '+esc(b.account_id)+'</p>'+
+  (p.kind==='status'?'<p>'+esc(b.status)+' → <b>'+esc(b.new_status)+'</b>'+(b.budget?' · Orçamento atual: '+esc(formatMoney(b.budget,b.currency)):'')+'</p>':p.kind==='budget'?'<p>'+esc(formatMoney(b.budget,b.currency))+' → <b>'+esc(formatMoney(b.new_budget,b.currency))+'</b> / dia</p>':p.kind==='campaign'?'<p>Objetivo: '+esc(b.objective)+' · <b>PAUSADA</b> (sem anúncios ou gasto)</p>':'<p>Cria o pixel na Meta; não instala o rastreamento no site.</p>');
+ };
+ c.innerHTML='<div class="x1-head"><div><h2>ChatGPT · Plugin Trackfy</h2><p class="muted">Gerencie campanhas pelo ChatGPT no navegador, sem chave de API OpenAI.</p></div><span class="badge '+(count?'approved':'pending')+'">'+num(count)+' conexão(ões) ativa(s)</span></div>'+
+ '<div class="grid two"><div class="card"><h3>Conectar ChatGPT</h3><p>Abra os Plugins do ChatGPT e instale o plugin privado Trackfy. Se precisar adicionar manualmente, use a conexão MCP abaixo com OAuth.</p><div class="field"><label>URL do servidor MCP</label>'+copyBox(endpoint)+'</div><a href="https://chatgpt.com/" class="btn primary" target="_blank" rel="noopener noreferrer">Abrir ChatGPT</a><p class="muted" style="margin-top:12px">O ChatGPT solicitará seu login Trackfy e a autorização para consultar dados e preparar propostas. Não compartilhe tokens da Meta no chat.</p></div>'+
+ '<div class="card"><h3>Comandos que você pode usar</h3><p>Analise minhas campanhas dos últimos 7 dias.</p><p>Prepare uma campanha de vendas pausada.</p><p>Proponha pausar a campanha que eu escolher.</p><p>Confira a configuração do pixel e das UTMs.</p><p class="muted">As alterações precisam ser aprovadas aqui. Nenhum anúncio é publicado automaticamente.</p></div></div>'+
+ '<div class="card x1-section"><div class="row"><h3>Propostas do ChatGPT</h3><div class="grow"></div><span class="badge pending">'+num(ready.length)+' pendente(s)</span><button id="mcpRefresh" class="btn sm">Atualizar</button></div>'+
+ (d.proposals.length?d.proposals.map(p=>'<div class="wa-connection" '+(p.id===focus?'id="mcpFocus" style="border:2px solid var(--blue)"':'')+'><div class="row"><b>'+esc(actionNames[p.kind]||p.kind)+'</b><div class="grow"></div><span class="badge '+(p.state==='done'?'approved':p.state==='ready'?'pending':'')+'">'+esc(p.state==='ready'&&p.expires_ms<=current?'Expirada':labels[p.state]||p.state)+'</span></div>'+detail(p)+'<small class="muted">'+esc(localTime(p.created_at))+'</small>'+
+ (p.result?'<p class="muted" style="overflow-wrap:anywhere">'+esc(p.result.error||('Meta confirmou · ID '+(p.result.id||p.result.campaign_id||'—')))+'</p>':'')+
+ (p.state==='ready'&&p.expires_ms>current?'<div class="row" style="margin-top:12px"><button class="btn sm primary" data-mcp-approve="'+p.id+'">Revisar e aprovar</button><button class="btn sm" data-mcp-cancel="'+p.id+'">Cancelar</button></div>':'')+'</div>').join(''):'<div class="empty"><h4>Nenhuma proposta</h4><p>Peça uma alteração de campanha pelo ChatGPT para revisar aqui.</p></div>')+'</div>'+
+ '<div class="card x1-section"><h3>Conexões autorizadas</h3><p class="muted">Revogue o acesso a qualquer momento. Isso cancela as propostas pendentes desta conexão.</p>'+
+ (d.grants.length?d.grants.map(g=>'<div class="row" style="padding:10px 0"><div><b>ChatGPT</b><p class="muted" style="margin:0">'+esc(localTime(g.created_at))+' · '+(g.revoked?'Revogada':g.refresh_expires<=current?'Expirada':'Autorizada')+'</p></div><div class="grow"></div>'+(!g.revoked&&g.refresh_expires>current?'<button class="btn sm" data-mcp-revoke="'+g.id+'">Revogar</button>':'')+'</div>').join(''):'<p>Nenhuma conexão autorizada ainda.</p>')+'</div>';
+ $('#mcpRefresh',c).onclick=()=>pageChatGPT(c).catch(e=>toast(e.message,'err'));
+ if(focus)$('#mcpFocus',c)?.scrollIntoView({block:'center',behavior:'smooth'});
+ $$('[data-mcp-approve]',c).forEach(b=>b.onclick=()=>{
+  const p=d.proposals.find(x=>x.id===b.dataset.mcpApprove);if(!p)return;
+  modal('Confirmar alteração na Meta',detail(p)+(p.kind==='budget'||p.kind==='status'&&p.payload.new_status==='ACTIVE'?'<div class="alert">Esta alteração pode aumentar o gasto ou iniciar a veiculação de anúncios. Confira o orçamento e confirme somente se deseja aplicar.</div>':'<p>Esta ação será enviada à conta Meta selecionada.</p>'),
+  {okText:'Aprovar e executar',onOk:async()=>{try{await api('/api/chatgpt/proposals/'+p.id,{body:{action:'approve'}});toast('Alteração confirmada pela Meta','ok');}finally{await pageChatGPT(c);}}});
+ });
+ $$('[data-mcp-cancel]',c).forEach(b=>b.onclick=async()=>{b.disabled=true;try{await api('/api/chatgpt/proposals/'+b.dataset.mcpCancel,{body:{action:'cancel'}});await pageChatGPT(c);}catch(e){toast(e.message,'err');b.disabled=false;}});
+ $$('[data-mcp-revoke]',c).forEach(b=>b.onclick=()=>modal('Revogar conexão','<p>O ChatGPT perderá o acesso a esta conta Trackfy e as propostas ainda pendentes serão canceladas.</p>',{okText:'Revogar acesso',onOk:async()=>{await api('/api/chatgpt/revoke',{body:{id:b.dataset.mcpRevoke}});await pageChatGPT(c);}}));
+}
 
 boot();
