@@ -165,7 +165,7 @@ async function boot() {
   try {
     const me = await api('/api/auth/me');
     state.user = me.user;
-    if (!me.user) return renderAuth(!me.hasUsers, me.cadastro !== false);
+    if (!me.user) return renderAuth(!me.hasUsers && me.cadastro !== false, me.cadastro !== false);
     await loadBasics();
     renderShell();
     route();
@@ -201,7 +201,8 @@ function renderAuth(register = false, podeCadastrar = true) {
         <p class="muted" style="margin:0 0 22px">${register ? 'Crie o usuário administrador do seu painel.' : 'Acesse seu painel de rastreamento.'}</p>
         ${register ? '<div class="field"><label>Nome</label><input class="input" name="name" required></div>' : ''}
         <div class="field"><label>E-mail</label><input class="input" type="email" name="email" required autocomplete="email"></div>
-        <div class="field"><label>Senha</label><input class="input" type="password" name="password" required minlength="6" autocomplete="${register ? 'new-password' : 'current-password'}"></div>
+        <div class="field"><label>Senha</label><input class="input" type="password" name="password" required minlength="${register ? 12 : 1}" maxlength="128" autocomplete="${register ? 'new-password' : 'current-password'}"></div>
+        ${register ? '<div class="field"><label>Código de configuração</label><input class="input" type="password" name="setup_key" required autocomplete="off"></div>' : ''}
         <button class="btn primary" style="width:100%;padding:11px" type="submit">${register ? 'Criar conta' : 'Entrar'}</button>
         ${!register && !podeCadastrar ? '' : `<p class="muted" style="text-align:center;margin-top:16px">${register ? 'Já tem conta?' : 'Ainda não tem conta?'} <a href="#" id="authSwitch">${register ? 'Entrar' : 'Criar conta'}</a></p>`}
       </form>
