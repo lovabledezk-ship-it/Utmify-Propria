@@ -1094,24 +1094,10 @@ const X1_STAGES={clicked:'Clique registrado',confirmed:'Conversa confirmada',neg
 const x1state={q:'',stage:'',page:1,from:null,to:null};
 const x1Field=(label,name,value='',placeholder='',type='text')=>'<div class="field"><label>'+esc(label)+'</label><input class="input" name="'+name+'" type="'+type+'" value="'+esc(value)+'" placeholder="'+esc(placeholder)+'"></div>';
 const x1Value=(root,name)=>$('[name="'+name+'"]',root)?.value||'';
-const x1Link=slug=>location.origin+'/api/x1/go/'+slug;
-const x1Meta='utm_source=facebook&utm_campaign={{campaign.name}}|{{campaign.id}}&utm_medium={{adset.name}}|{{adset.id}}&utm_content={{ad.name}}|{{ad.id}}&utm_term={{placement}}';
-function x1Create(c){
- modal('Criar link WhatsApp',x1Field('Nome do link / campanha','name','','Ex.: Unlockall — Facebook')+
- x1Field('WhatsApp com DDI e DDD','phone','','5551999999999','tel')+
- '<div class="field"><label>Mensagem inicial</label><textarea class="input" name="message" rows="3" maxlength="500">Olá! Tenho interesse, gostaria de saber mais.</textarea></div>'+
- '<p class="muted">UTMs fixas opcionais. As UTMs recebidas do anúncio têm prioridade.</p>'+
- x1Field('Origem','utm_source','facebook','facebook')+x1Field('Campanha ou ID','utm_campaign','','Nome|123456789')+x1Field('Conjunto ou ID','utm_medium')+x1Field('Anúncio ou ID','utm_content')+x1Field('Posicionamento','utm_term'),
- {okText:'Criar link',wide:true,onOk:async bg=>{
-  const body={};for(const k of ['name','phone','message','utm_source','utm_campaign','utm_medium','utm_content','utm_term'])body[k]=x1Value(bg,k);
-  const d=await api('/api/x1/links',{body});toast('Link criado!','ok');await pageX1(c);
-  modal('Seu link rastreável','<p>Use este endereço como URL de destino de um anúncio de site, na bio ou em outra divulgação.</p>'+copyBox(x1Link(d.slug))+'<p class="muted">Parâmetros de URL para Meta Ads:</p>'+copyBox(x1Meta),{hideOk:true,wide:true});
- }});
-}
 function x1Edit(c,l){
- const labels=['clicked','confirmed','negotiating','lost'];
+ const labels=['confirmed','negotiating','lost'];
  modal('Atendimento '+l.code,x1Field('Nome ou apelido do cliente (opcional)','alias',l.alias||'')+
- '<div class="field"><label>Etapa</label><select name="stage" class="input">'+labels.map(k=>'<option value="'+k+'" '+(l.stage===k?'selected':'')+'>'+X1_STAGES[k]+'</option>').join('')+'</select></div><p class="muted">Confirme a conversa apenas após receber a mensagem no WhatsApp.</p>',
+ '<div class="field"><label>Etapa</label><select name="stage" class="input">'+labels.map(k=>'<option value="'+k+'" '+(l.stage===k?'selected':'')+'>'+X1_STAGES[k]+'</option>').join('')+'</select></div><p class="muted">A mensagem recebida já confirma o atendimento. Atualize apenas a etapa da negociação.</p>',
  {onOk:async bg=>{await api('/api/x1/leads/'+l.code,{method:'PUT',body:{stage:x1Value(bg,'stage'),alias:x1Value(bg,'alias')}});toast('Atendimento atualizado','ok');await pageX1(c);}});
 }
 function x1Sale(c,l){
@@ -1127,29 +1113,78 @@ function x1Sale(c,l){
  }});
  const bg=$$('.modal-bg').at(-1),select=$('[name="mode"]',bg);select.onchange=()=>{$('[data-x1existing]',bg).hidden=select.value!=='existing';$('[data-x1manual]',bg).hidden=select.value!=='manual';};
 }
+
+/* Recebimento nativo de mensagens do WhatsApp Business */
+function waConnect(c){
+ modal('Conectar WhatsApp Business',
+ '<div class="alert">Use um número autorizado na API oficial do WhatsApp Business (Cloud API). Não desconecte seu aplicativo atual: verifique a opção de coexistência na Meta se quiser continuar atendendo pelo celular.</div>'+
+ x1Field('Nome da conexão','label','','Ex.: Atendimento UpGamer')+x1Field('Número com DDI e DDD','phone','','5551999999999','tel')+
+ x1Field('Phone Number ID (ID do número)','phone_number_id','','Encontrado em WhatsApp → Configuração da API')+
+ '<div class="field"><label>App Secret (chave secreta do aplicativo Meta)</label><input class="input" name="app_secret" type="password" autocomplete="off" placeholder="Configurações do app → Básico"></div>'+
+ '<label class="row wa-privacy"><input type="checkbox" name="save_preview" checked> Guardar prévias das mensagens de entrada (até 500 caracteres por mensagem, por até 30 dias).</label>'+
+ '<p class="muted">A chave é criptografada no servidor. Não é necessário informar sua senha do WhatsApp. O número continua sendo atendido na plataforma que você usa.</p>'+
+ '<a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener noreferrer">Abrir Meta for Developers ↗</a>',
+ {wide:true,okText:'Salvar conexão',onOk:async bg=>{
+ const body={};for(const k of ['label','phone','phone_number_id','app_secret'])body[k]=x1Value(bg,k);body.save_preview=$('[name="save_preview"]',bg).checked;
+ const d=await api('/api/wa/connections',{body});await pageX1(c);
+ const list=await api('/api/wa/connections'),conn=list.connections.find(k=>k.id===d.id);
+ if(conn)waSetup(conn);toast('Conexão cadastrada. Falta validar na Meta.','ok');
+ }});
+}
+function waSetup(conn){
+ const callback=location.origin+conn.callback_path;
+ modal('Ativar recebimento na Meta',
+ '<div class="alert">Este é o endereço do webhook do seu aplicativo, não um link para anúncios ou clientes.</div>'+
+ '<ol class="steps"><li>Abra o aplicativo Meta que tem o WhatsApp Business conectado.</li><li>Em WhatsApp → Configuração ou Webhooks, cole a URL de callback e o token de verificação abaixo.</li><li>Clique em Verificar e salvar e assine o campo <b>messages</b> (objeto WhatsApp Business Account). Confirme que o aplicativo está inscrito na conta WABA do número.</li><li>Envie uma mensagem real de outro telefone para o número conectado.</li></ol>'+
+ '<div class="field"><label>URL de callback</label>'+copyBox(callback)+'</div>'+
+ '<div class="field"><label>Token de verificação (não compartilhar publicamente)</label><div class="copy-row"><input class="input" type="password" readonly value="'+esc(conn.verify_token)+'"><button class="btn" data-copy="'+esc(conn.verify_token)+'">Copiar</button></div></div>'+
+ '<p class="muted">A URL é exclusiva desta conexão. Use um app Meta dedicado ou configure o roteamento de webhooks corretamente se já usa outro serviço no mesmo app. Não sobrescreva webhooks em produção sem revisar.</p>'+
+ '<a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener noreferrer">Abrir painel de aplicativos da Meta ↗</a>',
+ {wide:true,hideOk:true});
+}
+function waSettings(c,conn){
+ modal('Configurar '+conn.label,
+ '<label class="row wa-privacy"><input type="checkbox" name="save_preview" '+(conn.save_preview?'checked':'')+'> Guardar prévias por até 30 dias</label>'+
+ '<div class="field"><label>Novo App Secret (opcional, somente para atualização)</label><input class="input" type="password" name="app_secret" autocomplete="off"></div>'+
+ '<p class="muted">Desativar prévias impede novos textos de serem armazenados. As prévias antigas seguem a retenção. Trocar o App Secret exige verificar novamente o webhook.</p>',
+ {onOk:async bg=>{await api('/api/wa/connections/'+conn.id,{method:'PUT',body:{save_preview:$('[name="save_preview"]',bg).checked,app_secret:x1Value(bg,'app_secret')}});await pageX1(c);toast('Configurações salvas','ok');}});
+}
+async function waMessages(l){
+ const d=await api('/api/wa/leads/'+l.code+'/messages');
+ modal('Mensagens recebidas — '+(l.alias||l.wa_contact_id||l.code),
+ '<p class="muted">Últimas 50 mensagens de entrada registradas. Anexos não são baixados; textos podem ter sido desativados ou expirado.</p>'+
+ (d.messages.length?'<div class="wa-thread">'+d.messages.map(m=>'<div class="wa-bubble"><small class="muted">'+esc(localTime(m.event_at))+' · '+esc(m.kind)+'</small><div>'+esc(m.preview||'Prévia não disponível')+'</div></div>').join('')+'</div>':'<p class="muted">Nenhuma mensagem encontrada.</p>'),
+ {wide:true,hideOk:true});
+}
 async function pageX1(c){
  const x=x1state,today=ymd(todayLocal());x.from||=today;x.to||=today;
- const [data,linksData]=await Promise.all([api('/api/x1/report?'+new URLSearchParams({from:x.from,to:x.to,q:x.q,stage:x.stage,page:x.page})),api('/api/x1/links')]);
+ const [data,conns]=await Promise.all([api('/api/wa/report?'+new URLSearchParams({from:x.from,to:x.to,q:x.q,stage:x.stage,page:x.page})),api('/api/wa/connections')]);
  if(currentPage()!=='x1')return;
- const k=data.summary,links=linksData.links,bySlug=new Map(data.links.map(a=>[a.slug,a]));
- const leadRate=k.clicks?k.confirmed/k.clicks:null,conv=k.confirmed?k.sold/k.confirmed:null;
- c.innerHTML='<div class="x1-head"><div><h2>WhatsApp X1</h2><p class="muted">Da origem do clique ao pagamento confirmado. Acompanhe os atendimentos por link e campanha.</p></div><button class="btn primary" id="x1new">'+icon('plus')+' Criar link</button></div>'+
- '<div class="row x1-filter"><label>De <input type="date" class="input" id="x1from" value="'+esc(x.from)+'"></label><label>Até <input type="date" class="input" id="x1to" value="'+esc(x.to)+'"></label><button class="btn" id="x1apply">'+icon('refresh')+' Atualizar</button></div>'+
- '<div class="grid kpis">'+kpi('Cliques no WhatsApp',num(k.clicks),{ico:'chat',hint:'Botão Abrir WhatsApp acionado'})+kpi('Conversas confirmadas',num(k.confirmed),{ico:'check',hint:'Confirmação manual · '+pct(leadRate)})+kpi('Vendas aprovadas',num(k.sold),{ico:'cart',hint:'Conversão das conversas: '+pct(conv)})+kpi('Faturamento bruto',money(k.revenue),{ico:'money',klass:'hl big',hint:num(k.pending)+' pagamento(s) pendente(s)'})+'</div>'+
- '<div class="card x1-section"><div class="row"><h3>Seus links rastreáveis</h3><div class="grow"></div><button class="btn sm" id="x1params">'+icon('copy')+' UTMs Meta Ads</button></div>'+
- '<p class="muted">Crie um link para cada campanha, oferta ou atendente. O código enviado na mensagem permite identificar o atendimento.</p>'+
- (links.length?'<div class="table-wrap"><table><thead><tr><th class="l">Link</th><th>Cliques</th><th>Conversas</th><th>Vendas</th><th>Bruto</th><th class="l">Ações</th></tr></thead><tbody>'+links.map((l,i)=>{const v=bySlug.get(l.slug)||{};return '<tr><td class="l"><b>'+esc(l.name)+'</b><br><small class="muted">+'+esc(l.phone)+' · '+(l.active?'Ativo':'Pausado')+'</small></td><td>'+num(v.clicks||0)+'</td><td>'+num(v.confirmed||0)+'</td><td>'+num(v.sold||0)+'</td><td>'+money(v.revenue||0)+'</td><td class="l"><div class="row"><button class="btn sm" data-copy="'+esc(x1Link(l.slug))+'">Copiar</button><a class="btn sm" href="'+esc(x1Link(l.slug))+'" target="_blank" rel="noopener noreferrer">Testar</a><button class="btn sm" data-toggle="'+i+'">'+(l.active?'Pausar':'Ativar')+'</button></div></td></tr>';}).join('')+'</tbody></table></div>':'<div class="empty"><h4>Nenhum link criado</h4><p>Comece criando um link com seu número de WhatsApp.</p></div>')+
- '</div><div class="card x1-section"><h3>Atendimentos</h3><p class="muted">Cole o código TF recebido na conversa para localizar o lead, confirmar o atendimento e vincular a venda.</p>'+
- '<div class="row"><input class="input" id="x1q" style="max-width:340px" placeholder="Código TF, cliente, link ou campanha" value="'+esc(x.q)+'"><select class="input" id="x1stage" style="width:auto"><option value="">Todas as etapas</option>'+Object.entries(X1_STAGES).map(([s,n])=>'<option value="'+s+'" '+(x.stage===s?'selected':'')+'>'+n+'</option>').join('')+'</select><button class="btn" id="x1search">Buscar</button></div>'+
- (data.leads.length?'<div class="table-wrap" style="margin-top:16px"><table><thead><tr><th class="l">Código / data</th><th class="l">Cliente / link</th><th class="l">Campanha / anúncio</th><th class="l">Etapa</th><th>Valor</th><th class="l">Ações</th></tr></thead><tbody>'+data.leads.map((l,i)=>'<tr><td class="l"><b>'+esc(l.code)+'</b><br><small class="dim">'+esc(localTime(l.created_at))+'</small></td><td class="l">'+esc(l.alias||'—')+'<br><small class="dim">'+esc(l.link_name)+'</small></td><td class="l">'+esc(l.utm_campaign||'Sem campanha')+'<br><small class="dim">'+esc(l.utm_content||'—')+'</small></td><td class="l"><span class="badge '+(l.status==='sold'?'approved':l.status==='payment_pending'?'pending':'')+'">'+esc(X1_STAGES[l.status]||l.status)+'</span></td><td>'+money(l.order_amount)+'</td><td class="l">'+(l.order_id?'<small>'+esc(l.platform)+' · '+esc(l.external_id)+'</small>':'<div class="row"><button class="btn sm" data-x1edit="'+i+'">Etapa</button><button class="btn sm primary" data-x1sale="'+i+'">Venda</button></div>')+'</td></tr>').join('')+'</tbody></table></div><div class="pager"><span>'+num(data.total)+' atendimentos · Página '+data.page+' de '+data.pages+'</span><div class="row"><button id="x1prev" class="btn sm" '+(data.page<=1?'disabled':'')+'>Anterior</button><button id="x1next" class="btn sm" '+(data.page>=data.pages?'disabled':'')+'>Próxima</button></div></div>':'<div class="empty"><h4>Nenhum atendimento no filtro</h4><p>Divulgue seu link e aguarde o primeiro clique no botão Abrir WhatsApp.</p></div>')+
- '</div><p class="muted x1-note">O período agrupa os atendimentos pela data do clique. O valor considera o status atual do pedido vinculado. Cliques não são mensagens; a conversa é confirmada por você. Este sistema não lê conversas nem rastreia anúncios nativos de mensagem que não passam pelo link Trackfy.</p>';
- $('#x1new',c).onclick=()=>x1Create(c);
- $('#x1params',c).onclick=()=>modal('Parâmetros de URL do Meta Ads','<p>Use no campo de parâmetros de URL de um anúncio que leva ao link Trackfy.</p>'+copyBox(x1Meta),{hideOk:true,wide:true});
+ const k=data.summary,connections=conns.connections,active=connections.filter(v=>v.enabled&&v.last_event_at).length;
+ const stageOpts=Object.entries(X1_STAGES).filter(([s])=>s!=='clicked');
+ const source=l=>l.wa_source_type==='ad'?'Meta Ads':l.wa_source_type==='post'?'Post Meta':'Sem origem de anúncio';
+ const connectionStatus=v=>!v.enabled?'Pausada':v.last_event_at?'Recebendo mensagens':v.verified_at?'Webhook verificado · aguardando mensagem':'Aguardando verificação na Meta';
+ c.innerHTML='<div class="x1-head"><div><h2>WhatsApp X1</h2><p class="muted">Recebimento direto das mensagens e atribuição das vendas aos anúncios, sem links de rastreamento.</p></div><button class="btn primary" id="wanew">'+icon('plus')+' Conectar WhatsApp</button></div>'+
+ '<div class="card x1-section wa-connections"><div class="row"><h3>Conexões WhatsApp Business</h3><div class="grow"></div><span class="badge '+(active?'approved':'pending')+'">'+num(active)+' recebendo</span></div>'+
+ (connections.length?'<div class="wa-connection-grid">'+connections.map((v,i)=>'<div class="wa-connection"><div class="row"><b>'+esc(v.label)+'</b><div class="grow"></div><span class="badge '+(v.enabled&&v.last_event_at?'approved':'pending')+'">'+esc(connectionStatus(v))+'</span></div><p class="muted">+'+esc(v.phone)+' · ID '+esc(v.phone_number_id)+'</p><small class="dim">'+(v.last_event_at?'Último evento: '+esc(localTime(v.last_event_at)):'Nenhuma mensagem recebida ainda')+'</small><div class="row" style="margin-top:12px"><button class="btn sm" data-wasetup="'+i+'">Configurar webhook</button><button class="btn sm" data-waedit="'+i+'">Configurações</button><button class="btn sm" data-watoggle="'+i+'">'+(v.enabled?'Pausar':'Ativar')+'</button></div></div>').join('')+'</div>':'<div class="empty"><h4>Conecte seu número de WhatsApp Business</h4><p>O Trackfy captará mensagens recebidas pela API oficial após a autorização na Meta.</p><button class="btn primary" id="wastart">Conectar meu WhatsApp</button></div>')+'</div>'+
+ '<div class="row x1-filter" style="margin-top:18px"><label>De <input type="date" class="input" id="x1from" value="'+esc(x.from)+'"></label><label>Até <input type="date" class="input" id="x1to" value="'+esc(x.to)+'"></label><button class="btn" id="x1apply">'+icon('refresh')+' Atualizar</button></div>'+
+ '<div class="grid kpis">'+kpi('Mensagens recebidas',num(k.messages),{ico:'chat',hint:'Eventos reais recebidos do WhatsApp'})+kpi('Novos atendimentos',num(k.leads),{ico:'check',hint:num(k.ad_leads)+' com origem Meta Ads'})+kpi('Vendas aprovadas',num(k.sold),{ico:'cart',hint:'Conversão: '+pct(k.leads?k.sold/k.leads:null)})+kpi('Faturamento bruto',money(k.revenue),{ico:'money',klass:'hl big',hint:num(k.pending)+' pagamento(s) pendente(s)'})+'</div>'+
+ '<div class="card x1-section"><h3>Desempenho por anúncio</h3><p class="muted">A origem é identificada pelo ID de anúncio enviado no primeiro contato. O custo usa o gasto sincronizado do Meta para o anúncio e período selecionados.</p>'+
+ (data.ads.length?'<div class="table-wrap"><table><thead><tr><th class="l">Anúncio / campanha</th><th>Atendimentos</th><th>Gasto</th><th>Custo/atendimento</th><th>Vendas</th><th>Faturamento</th></tr></thead><tbody>'+data.ads.map(a=>'<tr><td class="l"><b>'+esc(a.ad_name||a.ad_id||'ID não informado')+'</b><br><small class="dim">'+esc(a.campaign_name||'Campanha não sincronizada')+'</small></td><td>'+num(a.leads)+'</td><td>'+money(a.spend)+'</td><td>'+money(a.spend==null||!a.leads?null:a.spend/a.leads)+'</td><td>'+num(a.sold)+'</td><td>'+money(a.revenue)+'</td></tr>').join('')+'</tbody></table></div>':'<div class="empty"><h4>Nenhum atendimento de anúncio no período</h4><p>Os dados aparecem conforme o Meta enviar a origem do anúncio.</p></div>')+'</div>'+
+ '<div class="card x1-section"><h3>Atendimentos recebidos</h3><p class="muted">Acompanhe os contatos reais. Abra as mensagens e vincule o pagamento quando fechar a venda.</p>'+
+ '<div class="row"><input class="input" id="x1q" style="max-width:340px" placeholder="Nome, telefone, código ou ID do anúncio" value="'+esc(x.q)+'"><select class="input" id="x1stage" style="width:auto"><option value="">Todas as etapas</option>'+stageOpts.map(([s,n])=>'<option value="'+s+'" '+(x.stage===s?'selected':'')+'>'+n+'</option>').join('')+'</select><button class="btn" id="x1search">Buscar</button></div>'+
+ (data.leads.length?'<div class="table-wrap" style="margin-top:16px"><table><thead><tr><th class="l">Cliente / última mensagem</th><th class="l">Origem / anúncio</th><th>Mensagens</th><th class="l">Etapa</th><th>Valor</th><th class="l">Ações</th></tr></thead><tbody>'+data.leads.map((l,i)=>'<tr><td class="l"><b>'+esc(l.alias||l.wa_contact_id||l.code)+'</b><br><small class="dim">'+esc(l.wa_contact_id||'')+' · '+esc(l.connection_label)+'</small><br><small>'+esc(l.preview||'Prévia não disponível')+'</small><br><small class="dim">'+esc(localTime(l.wa_last_message_at))+'</small></td><td class="l">'+esc(source(l))+'<br><small>'+esc(l.ad_name||l.wa_source_id||'—')+'</small><br><small class="dim">'+esc(l.campaign_name||'')+'</small></td><td>'+num(l.wa_message_count)+'</td><td class="l"><span class="badge '+(l.status==='sold'?'approved':l.status==='payment_pending'?'pending':'')+'">'+esc(l.status==='confirmed'?'Novo atendimento':X1_STAGES[l.status]||l.status)+'</span></td><td>'+money(l.order_amount)+'</td><td class="l"><div class="row"><button class="btn sm" data-wamessages="'+i+'">Mensagens</button>'+(!l.order_id?'<button class="btn sm" data-x1edit="'+i+'">Etapa</button><button class="btn sm primary" data-x1sale="'+i+'">Venda</button>':'<small>'+esc(l.platform)+' · '+esc(l.external_id)+'</small>')+'</div></td></tr>').join('')+'</tbody></table></div><div class="pager"><span>'+num(data.total)+' atendimentos · Página '+data.page+' de '+data.pages+'</span><div class="row"><button id="x1prev" class="btn sm" '+(data.page<=1?'disabled':'')+'>Anterior</button><button id="x1next" class="btn sm" '+(data.page>=data.pages?'disabled':'')+'>Próxima</button></div></div>':'<div class="empty"><h4>Nenhuma mensagem recebida no filtro</h4><p>Conecte e autorize seu WhatsApp Business para iniciar a captura.</p></div>')+
+ '</div><p class="muted x1-note">O painel conta mensagens por data de envio, e novos atendimentos e vendas pelo início da conversa. Conversas sem referência do Meta não recebem atribuição inventada. Só as novas mensagens após a autorização são capturadas; não há importação de histórico. Vendas dependem de confirmação ou pedido vinculado. O Trackfy não envia mensagens automaticamente.</p>';
+ $('#wanew',c).onclick=()=>waConnect(c);$('#wastart',c)?.addEventListener('click',()=>waConnect(c));
  const refresh=()=>{x.from=$('#x1from',c).value;x.to=$('#x1to',c).value;x.q=$('#x1q',c).value.trim();x.stage=$('#x1stage',c).value;x.page=1;pageX1(c).catch(e=>toast(e.message,'err'));};
  $('#x1apply',c).onclick=refresh;$('#x1search',c).onclick=refresh;$('#x1q',c).onkeydown=e=>{if(e.key==='Enter')refresh();};$('#x1stage',c).onchange=refresh;
  $('#x1prev',c)?.addEventListener('click',()=>{x.page--;pageX1(c).catch(e=>toast(e.message,'err'));});$('#x1next',c)?.addEventListener('click',()=>{x.page++;pageX1(c).catch(e=>toast(e.message,'err'));});
- $$('[data-toggle]',c).forEach(b=>b.onclick=async()=>{const l=links[Number(b.dataset.toggle)];b.disabled=true;try{await api('/api/x1/links/'+l.slug,{method:'PUT',body:{active:!l.active}});await pageX1(c);}catch(e){toast(e.message,'err');b.disabled=false;}});
- $$('[data-x1edit]',c).forEach(b=>b.onclick=()=>x1Edit(c,data.leads[Number(b.dataset.x1edit)]));$$('[data-x1sale]',c).forEach(b=>b.onclick=()=>x1Sale(c,data.leads[Number(b.dataset.x1sale)]));
+ $$('[data-wasetup]',c).forEach(b=>b.onclick=()=>waSetup(connections[Number(b.dataset.wasetup)]));
+ $$('[data-waedit]',c).forEach(b=>b.onclick=()=>waSettings(c,connections[Number(b.dataset.waedit)]));
+ $$('[data-watoggle]',c).forEach(b=>b.onclick=async()=>{const v=connections[Number(b.dataset.watoggle)];b.disabled=true;try{await api('/api/wa/connections/'+v.id,{method:'PUT',body:{enabled:!v.enabled}});await pageX1(c);}catch(e){toast(e.message,'err');b.disabled=false;}});
+ $$('[data-wamessages]',c).forEach(b=>b.onclick=()=>waMessages(data.leads[Number(b.dataset.wamessages)]).catch(e=>toast(e.message,'err')));
+ $$('[data-x1edit]',c).forEach(b=>b.onclick=()=>x1Edit(c,data.leads[Number(b.dataset.x1edit)]));
+ $$('[data-x1sale]',c).forEach(b=>b.onclick=()=>x1Sale(c,data.leads[Number(b.dataset.x1sale)]));
 }
 
 boot();
