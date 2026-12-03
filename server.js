@@ -229,11 +229,18 @@ route('GET', '/api/settings', async (req, res, { user }) => {
   send(res, 200, { ...s, capi_token: s.capi_token ? '••••' + s.capi_token.slice(-4) : '', api_token: user.api_token, base_url: await baseUrl(req,user.id), platforms: PLATFORMS });
 });
 route('PUT', '/api/settings', async (req, res, { user, body }) => {
+  const current=await getSettings(user.id);
+  const protectedCapi=['capi_mode','capi_account_id','capi_profile_id','capi_include_unattributed','capi_manual_pixel_id'];
+  if(current.capi_mode==='auto'&&['pixel_id','capi_token','capi_enabled'].some(k=>k in body))throw new HttpError(409,'Use a configuração de Pixel em Integrações.');
   for (const k of Object.keys(DEFAULT_SETTINGS)) {
-    if (!(k in body)) continue;
+    if (!(k in body)||protectedCapi.includes(k)) continue;
     if (k === 'capi_token' && String(body[k]).startsWith('••••')) continue;
     const v = k === 'gateway_fees' && typeof body[k] === 'object' ? JSON.stringify(body[k]) : body[k];
     await setSetting(user.id,k,v);
+  }
+  if(('pixel_id' in body||'capi_token' in body)&&current.capi_mode!=='auto'){
+    await setSetting(user.id,'capi_mode','manual');
+    await setSetting(user.id,'capi_manual_pixel_id',('pixel_id' in body?String(body.pixel_id):current.pixel_id)||'');
   }
   send(res, 200, { ok: true });
 });
@@ -272,7 +279,7 @@ route('DELETE', '/api/meta/profiles/:id', async (req, res, { user, params }) => 
 });
 route('GET', '/api/meta/accounts', async (req, res, { user }) => {
   const accounts = await db.prepare(`SELECT a.id, a.name, a.currency, a.timezone, a.account_status, a.enabled, a.last_sync, a.last_error, a.profile_id, p.name AS profile_name
-    FROM ad_accounts a LEFT JOIN meta_profiles p ON p.id = a.profile_id WHERE a.user_id = ? ORDER BY a.enabled DESC, a.name`).all(user.id);
+    FROM ad_accounts a LEFT JOIN meta_profiles p ON p.id = a.profile_id AND p.user_id=a.user_id WHERE a.user_id = ? ORDER BY a.enabled DESC, a.name`).all(user.id);
   send(res, 200, { accounts });
 });
 route('PUT', '/api/meta/accounts/:id', async (req, res, { user, params, body }) => {
@@ -504,6 +511,7 @@ require('./lib/whatsapp').register(route,send);
 require('./lib/whatsapp-central').register(route,send);
 require('./lib/chatgpt-mcp').register(route,send,throttle);
 require('./lib/meta-login').register(route,send,throttle);
+require('./lib/pixels').register(route,send,throttle);
 module.exports={handler,indexHtml};
 if(require.main===module){
   const server=http.createServer(handler);
