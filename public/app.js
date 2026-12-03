@@ -864,16 +864,22 @@ const PLAT_HELP = {
   perfectpay: 'Perfect Pay → Ferramentas → Webhook → Adicionar. Cole a URL e selecione todos os status.',
 };
 async function pageIntegrations(c) {
-  const [prof, acc, integ] = await Promise.all([api('/api/meta/profiles'), api('/api/meta/accounts'), api('/api/integrations')]);
+  const [prof, acc, integ, fb] = await Promise.all([api('/api/meta/profiles'), api('/api/meta/accounts'), api('/api/integrations'),api('/api/meta/login/config')]);
+  if(currentPage()!=='integracoes')return;
+  const fbResult=new URLSearchParams(location.hash.split('?')[1]||'').get('facebook');
+  if(fbResult){const messages={connected:'Facebook conectado! Ative as contas de anúncio que deseja acompanhar.',session:'Sua sessão expirou. Entre no Trackfy e tente novamente.',invalid:'Autorização expirada ou inválida. Tente novamente.',cancelled:'Autorização cancelada.',different:'Você autorizou outro perfil. Use Conectar com Facebook para adicioná-lo.',noaccounts:'Nenhuma conta de anúncios autorizada foi encontrada.',failed:'A Meta não confirmou a conexão. Confira permissões e configuração do aplicativo.'};toast(messages[fbResult]||'Confira a conexão.',fbResult==='connected'?'ok':'err');history.replaceState(null,'',location.pathname+location.search+'#/integracoes');}
   const s = state.settings;
   const accounts = acc.accounts;
   c.innerHTML = `
     <div class="grid two">
       <div class="card">
-        <h3><span class="plat-logo" style="background:#1877f2;width:28px;height:28px;font-size:13px">f</span> Meta Ads <span class="sub"><button class="btn sm primary" id="addProfile">${icon('plus')} Conectar perfil</button></span></h3>
-        ${prof.profiles.length ? prof.profiles.map((p) => `<div class="list-item"><div class="avatar">${esc(p.name[0])}</div><div class="grow"><b>${esc(p.name)}</b><small>Conectado em ${localTime(p.created_at)}</small></div>
-          <button class="btn sm" data-reprof="${p.id}">Atualizar token</button><button class="btn sm danger" data-delprof="${p.id}">${icon('trash')}</button></div>`).join('')
+        <h3><span class="plat-logo" style="background:#1877f2;width:28px;height:28px;font-size:13px">f</span> Meta Ads <span class="sub"><button class="btn sm primary" id="addProfile" style="background:#1877f2;border-color:#1877f2;color:white">Conectar com Facebook</button></span></h3>
+        ${!fb.configured?`<p class="muted">Login direto ainda não ativado. ${state.user?.role==='admin'?'<a href="#/admin">Configurar uma única vez na Administração</a>.':'Aguarde a ativação pelo administrador.'}</p>`:''}
+        <p class="muted" style="font-size:12px">Entre pelo Facebook e autorize suas contas de anúncios. Não precisa copiar token.</p>
+        ${prof.profiles.length ? prof.profiles.map((p) => `<div class="list-item"><div class="avatar">${esc(p.name[0])}</div><div class="grow"><b>${esc(p.name)}</b><small>${p.connection_type==='facebook'?'Login Facebook':'Token manual'} · Conectado em ${localTime(p.created_at)}${p.oauth_expires_ms?` · ${p.oauth_expires_ms<=Date.now()?'Expirado':'Válido até '+new Date(p.oauth_expires_ms).toLocaleDateString('pt-BR')}`:''}</small></div>
+          <button class="btn sm" data-reprof="${p.id}" data-connection="${esc(p.connection_type||'manual')}">${p.connection_type==='facebook'?'Reconectar':'Atualizar token'}</button><button class="btn sm danger" data-delprof="${p.id}">${icon('trash')}</button></div>`).join('')
         : '<p class="muted">Nenhum perfil conectado. Conecte um perfil do Facebook com acesso às suas contas de anúncio.</p>'}
+        <button class="btn sm" id="addProfileManual" style="margin-top:8px">Conectar por token (avançado)</button>
         <h3 style="margin-top:18px">Contas de anúncio <span class="sub">${accounts.filter((a) => a.enabled).length} ativas</span></h3>
         ${accounts.length ? accounts.map((a) => `<div class="list-item">
           <label class="switch"><input type="checkbox" data-acc="${esc(a.id)}" ${a.enabled ? 'checked' : ''}><span></span></label>
@@ -935,7 +941,7 @@ Content-Type: application/json
       <li>Selecione seu app e adicione as permissões <b>ads_read</b>, <b>ads_management</b> e <b>business_management</b>.</li>
       <li>Clique em <b>Generate Access Token</b>, autorize e copie o token.</li>
     </ol>
-    <div class="field"><label>Token de acesso</label><textarea class="input" id="tok" rows="3" placeholder="EAAB..."></textarea></div>
+    <div class="field"><label>Token de acesso</label><input type="password" class="input" id="tok" autocomplete="new-password" placeholder="EAAB..."></div>
     <div class="alert">O token fica salvo apenas no seu servidor e é usado para ler métricas e ligar/desligar/alterar orçamento dos anúncios.</div>`, {
     okText: 'Conectar',
     onOk: async (m) => {
@@ -944,8 +950,18 @@ Content-Type: application/json
       reload();
     },
   });
-  $('#addProfile', c).onclick = profileModal;
-  $$('[data-reprof]', c).forEach((b) => b.onclick = profileModal);
+  const facebookLogin=async (button,profileId=null)=>{
+    if(!fb.configured){
+      modal('Login Facebook indisponível','<p>O administrador precisa ativar o Login do Facebook para Empresas uma única vez. Depois, basta autorizar sua conta no Facebook.</p>'+(state.user?.role==='admin'?'<a class="btn primary" href="#/admin" id="fbGoAdmin">Configurar integração da plataforma</a>':''),{hideOk:true});
+      const l=$('#fbGoAdmin');if(l)l.onclick=()=>l.closest('.modal-bg')?.remove();return;
+    }
+    button.disabled=true;
+    try{const r=await api('/api/meta/login/start',{body:{profile_id:profileId}});const u=new URL(r.url);if(u.origin!=='https://www.facebook.com')throw Error('Endereço de autorização inválido.');location.assign(u.href);}
+    catch(e){toast(e.message,'err');button.disabled=false;}
+  };
+  $('#addProfile',c).onclick=e=>facebookLogin(e.currentTarget);
+  $('#addProfileManual',c).onclick=profileModal;
+  $('[data-reprof]',c).forEach(b=>b.onclick=()=>b.dataset.connection==='facebook'?facebookLogin(b,Number(b.dataset.reprof)):profileModal());
   $$('[data-delprof]', c).forEach((b) => b.onclick = () => modal('Remover perfil', '<p>As contas deste perfil deixarão de ser sincronizadas. Os dados já importados continuam salvos.</p>', {
     okText: 'Remover', onOk: async () => { await api(`/api/meta/profiles/${b.dataset.delprof}`, { method: 'DELETE' }); await loadBasics(); reload(); },
   }));
@@ -1297,7 +1313,7 @@ async function pageX1(c){
 
 async function pageAdmin(c){
  if(state.user?.role!=='admin')return;
- const [d,a]=await Promise.all([api('/api/admin/clients'),api('/api/wa/app')]);
+ const [d,a,fb]=await Promise.all([api('/api/admin/clients'),api('/api/wa/app'),api('/api/meta/login/config')]);
  if(currentPage()!=='admin')return;
  const app=a.app;
  c.innerHTML='<div class="x1-head"><div><h2>Administração do Trackfy</h2><p class="muted">Uma integração oficial para todos os clientes. Cada usuário tem seu próprio painel.</p></div><button class="btn primary" id="inviteClient">Convidar cliente</button></div>'+
@@ -1306,8 +1322,15 @@ async function pageAdmin(c){
  (app?'<p><b>'+esc(app.label)+'</b> · App ID '+esc(app.app_id)+'</p><p class="muted">'+(app.config_id?'Configuration ID cadastrado':'Configuration ID pendente')+' · '+(app.verified_at?'Webhook verificado':'Webhook não verificado')+'</p>':'<p>Nenhum aplicativo Meta cadastrado.</p>')+
  '<div class="row"><button class="btn primary" id="platformMeta">'+(app?'Editar Meta':'Configurar Meta')+'</button>'+(app?'<button class="btn" id="platformWebhook">Webhook central</button><button class="btn" id="platformImport">Importar meus números</button>':'')+'</div>'+
  '<p class="muted" style="margin-bottom:0;margin-top:12px">Para liberar empresas externas, conclua a verificação da empresa, o cadastro como provedor de tecnologia, App Review e o acesso avançado às permissões na Meta. <a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener noreferrer">Abrir Meta for Developers</a></p></div>'+
+ '<div class="card x1-section"><div class="row"><h3>Facebook Ads — login direto</h3><div class="grow"></div><span class="badge '+(fb.configured?'approved':'pending')+'">'+(fb.configured?'Credenciais cadastradas':'Configuração pendente')+'</span></div><p>Ative o Login do Facebook para Empresas uma única vez. Os clientes conectam seus perfis em Integrações, autorizando as contas na Meta, sem copiar tokens.</p><button class="btn primary" id="platformFacebook">'+(fb.configured?'Editar Login Facebook':'Configurar Login Facebook')+'</button><p class="muted" style="margin-top:12px">Na Meta, crie uma configuração de Login do Facebook para Empresas com token de usuário, permissões ads_read e ads_management, e cadastre o endereço de retorno OAuth abaixo. Para clientes externos, é necessário obter a aprovação da Meta. Use o mesmo aplicativo Meta, se ele já tiver as permissões necessárias.</p><div class="field"><label>URI de redirecionamento OAuth</label>'+copyBox(fb.callback)+'</div><a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener noreferrer">Abrir Meta for Developers</a></div>'+
  '<div class="card x1-section"><h3>Usuários da plataforma</h3><p class="muted">Acesso inicial por convite individual, válido por 48 horas e vinculado ao e-mail. Cada cliente mantém seus próprios números, mensagens, campanhas e vendas.</p>'+
  '<div class="table-wrap"><table><thead><tr><th class="l">Nome</th><th class="l">E-mail</th><th class="l">Acesso</th><th>Números</th></tr></thead><tbody>'+d.clients.map(u=>'<tr><td class="l">'+esc(u.name)+'</td><td class="l">'+esc(u.email)+'</td><td class="l">'+(u.role==='admin'?'Administrador':'Cliente')+'</td><td>'+num(u.numbers)+'</td></tr>').join('')+'</tbody></table></div></div>';
+ $('#platformFacebook',c).onclick=()=>modal('Configurar Login Facebook',
+ '<p>Esta configuração é exclusiva do administrador. No aplicativo Meta, habilite Marketing API e Login do Facebook para Empresas. Crie uma configuração com token de usuário e permissões ads_read e ads_management. Cadastre a URI abaixo no OAuth do aplicativo.</p><div class="field"><label>URI de redirecionamento</label>'+copyBox(fb.callback)+'</div>'+
+ x1Field('App ID','app_id',fb.app_id||'','ID do aplicativo Meta')+
+ x1Field('Configuration ID do Login Facebook','config_id',fb.config_id||'','Não use o ID do Embedded Signup do WhatsApp')+
+ '<div class="field"><label>App Secret '+(fb.configured?'(opcional para manter a chave atual)':'')+'</label><input class="input" type="password" name="app_secret" autocomplete="new-password" placeholder="Chave secreta do aplicativo Meta"></div><p class="muted">O segredo fica criptografado no servidor. Nunca informe sua senha pessoal. Salvar os dados não significa que a Meta já aprovou a integração.</p><a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener noreferrer">Abrir Meta for Developers</a>',
+ {wide:true,okText:'Salvar configuração',onOk:async bg=>{await api('/api/meta/login/config',{method:'PUT',body:{app_id:x1Value(bg,'app_id'),config_id:x1Value(bg,'config_id'),app_secret:x1Value(bg,'app_secret')}});toast('Configuração salva. Teste o login em Integrações.','ok');await pageAdmin(c);}});
  $('#platformMeta',c).onclick=()=>waCentralConfig(c,app);
  $('#platformWebhook',c)?.addEventListener('click',()=>waCentralSetup(app));
  $('#platformImport',c)?.addEventListener('click',()=>waImportManual(c,app));
