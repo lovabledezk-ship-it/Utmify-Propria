@@ -9,27 +9,39 @@
   var KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'utm_id', 'fbclid', 'gclid', 'ttclid', 'src', 'sck', 'xcod'];
   var STORE = 'trk_utms';
   var DAYS = 30;
+  // Sites that use a consent manager can explicitly defer tracking until permission.
+  if(window.TRACKFY_CONSENT===false)return;
+  function fresh(v){return v&&typeof v.t==='number'&&v.t<=Date.now()&&Date.now()-v.t<DAYS*864e5&&v.p&&typeof v.p==='object'?v:null;}
+  function allowedUrl(href){
+    try{var u=new URL(href,window.location.href),allowed=Array.isArray(window.TRACKFY_CHECKOUT_DOMAINS)?window.TRACKFY_CHECKOUT_DOMAINS:[];
+      if(!/^https?:$/.test(u.protocol)||u.username||u.password)return null;
+      return u.origin===window.location.origin||(u.protocol==='https:'&&allowed.some(function(host){return typeof host==='string'&&host.trim().toLowerCase()===u.hostname.toLowerCase();}))?u:null;
+    }catch(e){return null;}
+  }
 
   function readStore() {
     try {
       var v = JSON.parse(localStorage.getItem(STORE) || 'null');
-      if (v && v.t && Date.now() - v.t < DAYS * 864e5) return v.p || {};
+      if (fresh(v)) return v;
     } catch (e) { /* sem localStorage */ }
     var m = document.cookie.match(new RegExp('(?:^|; )' + STORE + '=([^;]*)'));
-    if (m) { try { return JSON.parse(decodeURIComponent(m[1])); } catch (e) { /* ignora */ } }
-    return {};
+    if (m) { try { var v=JSON.parse(decodeURIComponent(m[1]));if(fresh(v))return v; } catch (e) { /* ignora */ } }
+    return null;
   }
   function writeStore(p) {
-    try { localStorage.setItem(STORE, JSON.stringify({ t: Date.now(), p: p })); } catch (e) { /* ignora */ }
-    try { document.cookie = STORE + '=' + encodeURIComponent(JSON.stringify(p)) + '; path=/; max-age=' + DAYS * 86400 + '; SameSite=Lax'; } catch (e) { /* ignora */ }
+    var stored={t:Date.now(),p:p};
+    try { localStorage.setItem(STORE, JSON.stringify(stored)); } catch (e) { /* ignora */ }
+    try { document.cookie = STORE + '=' + encodeURIComponent(JSON.stringify(stored)) + '; path=/; max-age=' + DAYS * 86400 + '; SameSite=Lax'+(location.protocol==='https:'?'; Secure':''); } catch (e) { /* ignora */ }
   }
 
   var url = new URL(window.location.href);
   var fromUrl = {};
-  KEYS.forEach(function (k) { var v = url.searchParams.get(k); if (v) fromUrl[k] = v; });
+  KEYS.forEach(function (k) { var v = url.searchParams.get(k); if (v&&v.length<=500&&!/\{\{|\}\}/.test(v)) fromUrl[k] = v; });
   // Ultimo clique: se chegou com UTMs novas, elas substituem as antigas
-  var params = (fromUrl.utm_source || fromUrl.utm_campaign || fromUrl.fbclid) ? fromUrl : Object.assign(readStore(), fromUrl);
-  if (Object.keys(params).length) writeStore(params);
+  var previous=readStore();
+  var newClick=!!(fromUrl.utm_source||fromUrl.utm_campaign||fromUrl.utm_id||fromUrl.fbclid||fromUrl.gclid||fromUrl.ttclid||fromUrl.src||fromUrl.sck||fromUrl.xcod);
+  var params=newClick?fromUrl:Object.assign({},previous?previous.p:{},fromUrl);
+  if(newClick||(!previous&&Object.keys(fromUrl).length))writeStore(params);
   if (!Object.keys(params).length) return;
 
   function lastId(v) { var m = String(v || '').match(/(\d{6,})\s*$/); return m ? m[1] : ''; }
@@ -38,16 +50,13 @@
 
   function decorate(href) {
     if (!href || /^(#|mailto:|tel:|javascript:|whatsapp:)/i.test(href)) return href;
-    var u;
-    try { u = new URL(href, window.location.href); } catch (e) { return href; }
-    if (!/^https?:$/.test(u.protocol)) return href;
-    var allowed = (window.TRACKFY_CHECKOUT_DOMAINS || []).map(function (host) { return String(host).toLowerCase(); });
-    if (u.origin !== window.location.origin && allowed.indexOf(u.hostname.toLowerCase()) === -1) return href;
+    var u=allowedUrl(href);
+    if(!u||window.TRACKFY_CONSENT===false)return href;
     var changed = false;
     KEYS.forEach(function (k) {
       if (params[k] && !u.searchParams.has(k)) { u.searchParams.set(k, params[k]); changed = true; }
     });
-    if (/hotmart\.com$/i.test(u.hostname) || /pay\.hotmart/i.test(u.hostname)) {
+    if (/(^|\.)hotmart\.com$/i.test(u.hostname)) {
       if (!u.searchParams.has('src') && params.utm_source) { u.searchParams.set('src', params.utm_source); changed = true; }
       if (lastId(params.utm_campaign)) { u.searchParams.set('sck', compactSck); changed = true; }
     }
@@ -65,6 +74,7 @@
     var forms = (root || document).querySelectorAll ? (root || document).querySelectorAll('form') : [];
     for (var j = 0; j < forms.length; j++) {
       var f = forms[j];
+      if(window.TRACKFY_CONSENT===false||!allowedUrl(f.getAttribute('action')||window.location.href))continue;
       KEYS.forEach(function (k) {
         if (!params[k] || f.querySelector('input[name="' + k + '"]')) return;
         var inp = document.createElement('input');
@@ -76,7 +86,7 @@
 
   // Botoes que redirecionam via JS (window.open / location)
   var origOpen = window.open;
-  window.open = function (u) { arguments[0] = decorate(u); return origOpen.apply(window, arguments); };
+  window.open = function (u) { if(arguments.length&&typeof u==='string')arguments[0]=decorate(u);return origOpen.apply(window, arguments); };
   document.addEventListener('click', function (e) {
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (a) { var h = a.getAttribute('href'); var nh = decorate(h); if (nh !== h) a.setAttribute('href', nh); }
