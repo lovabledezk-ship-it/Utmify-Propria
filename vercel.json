@@ -23,6 +23,10 @@
       "destination": "/api/handler?__route=/.well-known/oauth-protected-resource/api/mcp"
     },
     {
+      "source": "/api/panel/read",
+      "destination": "/api/handler?__route=/api/panel/read"
+    },
+    {
       "source": "/api/:path*",
       "destination": "/api/handler?__route=/api/:path*"
     },
