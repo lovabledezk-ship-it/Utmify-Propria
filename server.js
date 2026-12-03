@@ -87,7 +87,7 @@ function cookies(req) {
 async function currentUser(req) {
   const t = cookies(req).sid;
   if (!t) return null;
-  const s = await db.prepare('SELECT u.id, u.name, u.email, u.api_token, s.expires FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?').get(t);
+  const s = await db.prepare('SELECT u.id, u.name, u.email, u.api_token, u.role, s.expires FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?').get(t);
   if (!s || s.expires < Date.now()) return null;
   return s;
 }
@@ -140,11 +140,23 @@ route('POST', '/api/auth/register', async (req,res,{body}) => {
   await throttle(req,'register',10);
   const { name,email,password,setup_key } = body;
   if (typeof name!=='string'||!name.trim()||name.length>100||typeof email!=='string'||!/^\S+@\S+\.\S+$/.test(email.trim())||email.length>254||typeof password!=='string'||password.length<12||password.length>128) throw new HttpError(400,'Informe nome, e-mail válido e uma senha de 12 a 128 caracteres.');
-  if (!process.env.TRACKFY_SETUP_KEY || process.env.TRACKFY_SETUP_KEY.length<20 || !safeEqual(setup_key,process.env.TRACKFY_SETUP_KEY)) throw new HttpError(403,'Código de configuração inválido.');
   const userId=await tx(async () => {
     await lock('trackfy:first-admin');
-    if (await db.prepare('SELECT 1 FROM users LIMIT 1').get()) throw new HttpError(403,'Cadastro fechado.');
-    const r=await db.prepare('INSERT INTO users (name,email,pass_hash,api_token,created_at) VALUES (?, ?, ?, ?, ?)').run(name.trim(),email.toLowerCase().trim(),hashPassword(password),randomToken(32),new Date().toISOString());
+    const normalized=email.toLowerCase().trim(), now=new Date().toISOString();
+    const hasUsers=!!(await db.prepare('SELECT 1 FROM users LIMIT 1').get());
+    let inviteHash=null;
+    if(!hasUsers){
+      if(!process.env.TRACKFY_SETUP_KEY||process.env.TRACKFY_SETUP_KEY.length<20||!safeEqual(setup_key,process.env.TRACKFY_SETUP_KEY))throw new HttpError(403,'Código de configuração inválido.');
+    }else{
+      const token=typeof body.invite_token==='string'?body.invite_token.trim():'';
+      if(!/^[a-f0-9]{64}$/.test(token))throw new HttpError(403,'Informe um convite válido do Trackfy.');
+      inviteHash=crypto.createHash('sha256').update(token).digest('hex');
+      const invite=await db.prepare('SELECT email,expires_ms,used_at FROM trackfy.client_invites WHERE token_hash=? FOR UPDATE').get(inviteHash);
+      if(!invite||invite.used_at||invite.expires_ms<=Date.now()||invite.email!==normalized)throw new HttpError(403,'Convite inválido, expirado ou não corresponde ao e-mail.');
+    }
+    if(await db.prepare('SELECT 1 FROM users WHERE email=?').get(normalized))throw new HttpError(409,'Já existe uma conta para este e-mail. Entre com sua senha.');
+    const r=await db.prepare('INSERT INTO users (name,email,pass_hash,api_token,created_at,role) VALUES (?, ?, ?, ?, ?, ?)').run(name.trim(),normalized,hashPassword(password),randomToken(32),now,hasUsers?'client':'admin');
+    if(inviteHash)await db.prepare('UPDATE trackfy.client_invites SET used_at=? WHERE token_hash=?').run(now,inviteHash);
     return r.lastInsertRowid;
   });
   return login(res,userId);
@@ -172,11 +184,26 @@ route('POST', '/api/auth/logout', async (req, res) => {
 
 route('GET', '/api/auth/me', async (req, res, { user }) => {
   const hasUsers = !!(await db.prepare('SELECT 1 FROM users LIMIT 1').get());
-  const cadastro = !hasUsers && !!process.env.TRACKFY_SETUP_KEY;
+  const cadastro = hasUsers || !!process.env.TRACKFY_SETUP_KEY;
   if (!user) return send(res, 200, { user: null, hasUsers, cadastro });
-  send(res, 200, { user: { id: user.id, name: user.name, email: user.email }, hasUsers, cadastro });
+  send(res, 200, { user: { id: user.id, name: user.name, email: user.email, role:user.role }, hasUsers, cadastro });
 }, { auth: false });
 
+function requirePlatformAdmin(user){if(user?.role!=='admin')throw new HttpError(403,'Acesso exclusivo do administrador.');}
+route('GET','/api/admin/clients',async(req,res,{user})=>{
+ requirePlatformAdmin(user);
+ const rows=await db.prepare("SELECT u.id,u.name,u.email,u.role,u.created_at,(SELECT COUNT(*) FROM trackfy.wa_connections w WHERE w.user_id=u.id) AS numbers FROM users u ORDER BY u.created_at DESC LIMIT 500").all();
+ send(res,200,{clients:rows});
+});
+route('POST','/api/admin/invites',async(req,res,{user,body})=>{
+ requirePlatformAdmin(user);await throttle(req,'invite',30);
+ const email=typeof body.email==='string'?body.email.trim().toLowerCase():'';
+ if(email.length>254||!/^\S+@\S+\.\S+$/.test(email))throw new HttpError(400,'Informe um e-mail válido.');
+ if(await db.prepare('SELECT 1 FROM users WHERE email=?').get(email))throw new HttpError(409,'Este cliente já possui conta.');
+ const token=randomToken(32),hash=crypto.createHash('sha256').update(token).digest('hex'),now=new Date().toISOString(),expires=Date.now()+48*3600000;
+ await tx(async()=>{await lock('invite:'+email);await db.prepare('UPDATE trackfy.client_invites SET used_at=? WHERE email=? AND used_at IS NULL').run(now,email);await db.prepare('INSERT INTO trackfy.client_invites(token_hash,email,created_by,created_at,expires_ms) VALUES (?,?,?,?,?)').run(hash,email,user.id,now,expires);});
+ send(res,201,{invite_token:token,expires_at:new Date(expires).toISOString()});
+});
 route('POST', '/api/user/password', async (req, res, { user, body }) => {
   const u = await db.prepare('SELECT pass_hash FROM users WHERE id = ?').get(user.id);
   if (!checkPassword(String(body.current || ''), u.pass_hash)) throw new HttpError(400, 'Senha atual incorreta.');
