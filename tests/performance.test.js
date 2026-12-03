@@ -64,7 +64,30 @@ test('Performance: painel abre com fallback autenticado se agrupamento falhar',a
  vm.runInContext(src.slice(start,end)+'\nthis.batch=readBatch;',ctx);
  const data=await ctx.batch(['/api/settings','/api/meta/accounts']);
  assert.equal(data[0].tz_offset,'-3');assert.equal(data[1].accounts.length,0);assert.equal(calls.length,3);
+ // Once a proxy incompatibility is detected, subsequent reads skip the failed batch.
+ calls=[];await ctx.batch(['/api/settings','/api/meta/accounts']);assert.equal(calls.length,2);
+ vm.runInContext('batchAvailable=true',ctx);
  calls=[];status=403;
  await assert.rejects(ctx.batch(['/api/settings','/api/meta/accounts']),e=>e.status===403);
  assert.equal(calls.length,1);
+ calls=[];status=503;
+ await assert.rejects(ctx.batch(['/api/settings','/api/meta/accounts']),e=>e.status===503);
+ assert.equal(calls.length,1);
+});
+
+test('Performance: bootstrap usa uma consulta de sessão e uma de dados, sem expor credenciais Meta',async t=>{
+ let count=0;const calls=[];
+ t.mock.method(db,'prepare',sql=>({async get(...args){
+   count++;calls.push({sql,args});
+   if(sql.includes('FROM sessions'))return {id:7,role:'client',name:'Fixture',email:'fixture@example.invalid',api_token:'fixture-order-key',expires:Date.now()+60000};
+   if(sql.includes('jsonb_object_agg')){assert.deepEqual(args,[7,7]);assert.match(sql,/p.user_id=aa.user_id/);return {settings:{tz_offset:'-3',capi_token:'secret-test-token',private:'not-public'},accounts:[{id:'act_123456',name:'Fixture',enabled:1,profile_id:2}]};}
+   if(sql.includes('SELECT 1 FROM users'))return {exists:1};
+   throw Error('Unexpected SQL');
+ }}));
+ const srv=http.createServer(handler);await new Promise(r=>srv.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+srv.address().port;
+ try{
+  let r=await fetch(base+'/api/panel/bootstrap',{headers:{cookie:'sid=fixture'}});assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');
+  const j=await r.json();assert.equal(j.user.id,7);assert.equal(j.settings.capi_token,'••••oken');assert.equal(j.settings.private,undefined);assert.equal(j.settings.api_token,'fixture-order-key');assert.equal(j.accounts.length,1);assert.equal(count,2);
+  r=await fetch(base+'/api/panel/bootstrap');assert.equal(r.status,200);const guest=await r.json();assert.equal(guest.user,null);assert.equal(guest.settings,undefined);assert.equal(guest.accounts,undefined);assert.equal(count,3);
+ }finally{await new Promise(r=>srv.close(r));}
 });
