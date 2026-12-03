@@ -255,3 +255,6 @@ tbody tr.sel td.sticky-col { background: #13203f; }
   .date-btn { min-width: 0; }
   .funnel .step { grid-template-columns: 90px 1fr 50px; }
 }
+
+/* WhatsApp X1 */
+.x1-head{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px;flex-wrap:wrap}.x1-head h2{margin:0;font-size:23px}.x1-head p{margin:5px 0 0}.x1-filter{margin-bottom:18px;align-items:flex-end;flex-wrap:wrap}.x1-filter label{display:flex;flex-direction:column;gap:5px;color:var(--muted);font-size:12px}.x1-section{margin-top:18px;min-width:0}.x1-section h3{margin:0 0 8px}.x1-section .table-wrap{overflow-x:auto}.x1-section td{max-width:270px;white-space:normal;overflow-wrap:anywhere}.x1-section td .row{flex-wrap:wrap}.x1-note{font-size:12px;line-height:1.6;margin:18px 0}.modal [hidden]{display:none!important}@media(max-width:680px){.x1-head .btn{width:100%}.x1-filter label{flex:1;min-width:130px}.x1-section{padding:12px}}
