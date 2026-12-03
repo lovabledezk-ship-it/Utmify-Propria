@@ -42,16 +42,23 @@ test('Central WhatsApp: webhook valida assinatura, WABA e número; gestão priva
 test('Plataforma: clientes não recebem segredo ou token de verificação e não alteram Meta',async t=>{
  const prev=process.env.CRON_SECRET;process.env.CRON_SECRET=root;
  const app={id,user_id:1,app_id:appId,config_id:'12345678900006',label:'Trackfy',platform_app:true,verified_at:'2026-12-03',secret_cipher:wa.encrypt(secret,root,id)};
+ let conflict=false;
  t.mock.method(db,'prepare',sql=>({async get(...args){
   if(sql.includes('FROM sessions'))return {id:args[0]==='admin-session'?1:2,role:args[0]==='admin-session'?'admin':'client',name:'Fixture',email:'fixture@example.invalid',expires:Date.now()+60000};
   if(sql.includes('wa_apps'))return app;
+  if(sql.includes('meta_login_config')){assert.deepEqual(args,[app.app_id,app.config_id]);return conflict?{exists:1}:undefined;}
   throw Error('Unexpected SQL: '+sql);
  }}));
  const server=http.createServer(handler);await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;
  try{
   const request=(path,session='client-session',body,method)=>fetch(base+path,{method:method||(body?'POST':'GET'),headers:{cookie:'sid='+session,...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
-  let r=await request('/api/wa/app');assert.equal(r.status,200);const client=(await r.json()).app;assert.equal(client.app_id,appId);assert.equal(client.config_id,app.config_id);assert.equal(client.verify_token,undefined);assert.equal(client.callback_path,undefined);assert.equal(client.secret_cipher,undefined);
+  let r=await request('/api/wa/app');assert.equal(r.status,200);const client=(await r.json()).app;assert.equal(client.app_id,appId);assert.equal(client.config_id,app.config_id);assert.equal(client.verify_token,undefined);assert.equal(client.callback_path,undefined);assert.equal(client.secret_cipher,undefined);assert.equal(client.config_conflict,false);
   r=await request('/api/wa/app','admin-session');assert.equal(r.status,200);const admin=(await r.json()).app;assert.ok(admin.verify_token);assert.ok(admin.callback_path);assert.equal(admin.secret_cipher,undefined);
+  conflict=true;
+  const blocked=await (await request('/api/wa/app')).json();assert.equal(blocked.app.config_conflict,true);assert.equal(blocked.app.config_id,null);
+  const blockedAdmin=await (await request('/api/wa/app','admin-session')).json();assert.equal(blockedAdmin.app.config_conflict,true);assert.equal(blockedAdmin.app.config_id,app.config_id);
+  assert.equal((await request('/api/wa/app/exchange','client-session',{code:'test-code'})).status,409);
+  conflict=false;
   assert.equal((await request('/api/wa/app','client-session',{})).status,403);
   assert.equal((await request('/api/wa/app','client-session',{},'PUT')).status,403);
   assert.equal((await request('/api/wa/app/import','client-session',{access_token:'fixture'})).status,403);
