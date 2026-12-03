@@ -34,6 +34,7 @@ function screen(page,fixtures){
   esc:s=>String(s??''),num:v=>String(v??0),money:v=>String(v??0),pct:v=>String(v??0),localTime:s=>String(s??''),icon:()=>'',kpi:()=>'',copyBox:s=>String(s??''),
   toast(){},modal(){},loadBasics:async()=>{},waEmbedded(){},waSetup(){},waSettings(){},waMessages:async()=>{},x1Edit(){},x1Sale(){},
  });
+ ctx.readBatch=paths=>Promise.all(paths.map(p=>ctx.api(p)));
  // Use the exact production single-element and collection helper definitions.
  vm.runInContext(source.split('\n').filter(l=>/^const \$\$? = /.test(l)).join('\n'),ctx);
  const fn=page==='integracoes'?'pageIntegrations':'pageX1',next=page==='integracoes'?'pageTaxes':'pageAdmin';
