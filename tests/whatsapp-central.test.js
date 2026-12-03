@@ -20,7 +20,7 @@ test('Central WhatsApp: Graph API host fixo, token no servidor e erros sem segre
 });
 test('Central WhatsApp: webhook valida assinatura, WABA e número; gestão privada',async t=>{
  const prev=process.env.CRON_SECRET;process.env.CRON_SECRET=root;
- const app={id,user_id:1,app_id:appId,secret_cipher:wa.encrypt(secret,root,id)};const looked=[];
+ const app={id,user_id:1,app_id:appId,platform_app:true,secret_cipher:wa.encrypt(secret,root,id)};const looked=[];
  t.mock.method(db,'prepare',sql=>({
   async get(...args){if(sql.includes('wa_apps'))return app;if(sql.includes('wa_connections')){looked.push(args);return undefined;}throw Error('Unexpected SQL');},
   async run(){if(sql.includes('verified_at'))return {changes:1};throw Error('Unexpected SQL');}
@@ -32,9 +32,32 @@ test('Central WhatsApp: webhook valida assinatura, WABA e número; gestão priva
   q.set('hub.verify_token','wrong');assert.equal((await fetch(url+'?'+q)).status,403);
   const raw=JSON.stringify({object:'whatsapp_business_account',entry:[{id:waba,changes:[change(phone),change(phone2)]}]});
   const sig='sha256='+crypto.createHmac('sha256',secret).update(raw).digest('hex');
-  res=await fetch(url,{method:'POST',headers:{'content-type':'application/json','x-hub-signature-256':sig},body:raw});assert.equal(res.status,200);assert.deepEqual(looked,[[id,1,waba,phone],[id,1,waba,phone2]]);
+  res=await fetch(url,{method:'POST',headers:{'content-type':'application/json','x-hub-signature-256':sig},body:raw});assert.equal(res.status,200);assert.deepEqual(looked,[[id,waba,phone],[id,waba,phone2]]);
   assert.equal((await fetch(url,{method:'POST',headers:{'content-type':'application/json','x-hub-signature-256':sig},body:raw+' '})).status,403);
   assert.equal((await fetch(base+'/api/wa/app')).status,401);
   assert.equal((await fetch(base+'/api/wa/app/import',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status,401);
+ }finally{await new Promise(r=>server.close(r));if(prev===undefined)delete process.env.CRON_SECRET;else process.env.CRON_SECRET=prev;}
+});
+
+test('Plataforma: clientes não recebem segredo ou token de verificação e não alteram Meta',async t=>{
+ const prev=process.env.CRON_SECRET;process.env.CRON_SECRET=root;
+ const app={id,user_id:1,app_id:appId,config_id:'12345678900006',label:'Trackfy',platform_app:true,verified_at:'2026-12-03',secret_cipher:wa.encrypt(secret,root,id)};
+ t.mock.method(db,'prepare',sql=>({async get(...args){
+  if(sql.includes('FROM sessions'))return {id:args[0]==='admin-session'?1:2,role:args[0]==='admin-session'?'admin':'client',name:'Fixture',email:'fixture@example.invalid',expires:Date.now()+60000};
+  if(sql.includes('wa_apps'))return app;
+  throw Error('Unexpected SQL: '+sql);
+ }}));
+ const server=http.createServer(handler);await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;
+ try{
+  const request=(path,session='client-session',body,method)=>fetch(base+path,{method:method||(body?'POST':'GET'),headers:{cookie:'sid='+session,...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  let r=await request('/api/wa/app');assert.equal(r.status,200);const client=(await r.json()).app;assert.equal(client.app_id,appId);assert.equal(client.config_id,app.config_id);assert.equal(client.verify_token,undefined);assert.equal(client.callback_path,undefined);assert.equal(client.secret_cipher,undefined);
+  r=await request('/api/wa/app','admin-session');assert.equal(r.status,200);const admin=(await r.json()).app;assert.ok(admin.verify_token);assert.ok(admin.callback_path);assert.equal(admin.secret_cipher,undefined);
+  assert.equal((await request('/api/wa/app','client-session',{})).status,403);
+  assert.equal((await request('/api/wa/app','client-session',{},'PUT')).status,403);
+  assert.equal((await request('/api/wa/app/import','client-session',{access_token:'fixture'})).status,403);
+  assert.equal((await request('/api/wa/connections','client-session',{})).status,403);
+  assert.equal((await request('/api/admin/clients')).status,403);
+  assert.equal((await request('/api/admin/invites','client-session',{})).status,403);
+  const ticket=central.ticketFor(app,'test-token',2);assert.equal(central.readTicket(app,ticket,2),'test-token');assert.throws(()=>central.readTicket(app,ticket,1));
  }finally{await new Promise(r=>server.close(r));if(prev===undefined)delete process.env.CRON_SECRET;else process.env.CRON_SECRET=prev;}
 });
