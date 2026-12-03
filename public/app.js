@@ -903,12 +903,22 @@ async function pageIntegrations(c) {
     </div>
     <div class="grid two section">
       <div class="card">
-        <h3>API de Conversões do Meta (Pixel)</h3>
-        <p class="muted" style="margin-top:0">Envia cada venda aprovada como evento <b>Purchase</b> para o seu pixel, direto do servidor, com e-mail e telefone criptografados — melhora a otimização das campanhas mesmo com bloqueadores e iOS.</p>
-        <div class="row" style="margin-bottom:14px"><label class="switch"><input type="checkbox" id="capiOn" ${s.capi_enabled === '1' ? 'checked' : ''}><span></span></label> Enviar compras aprovadas para o Pixel</div>
-        <div class="field"><label>ID do Pixel</label><input class="input" id="pixelId" value="${esc(s.pixel_id)}" placeholder="123456789012345"></div>
-        <div class="field"><label>Token da API de Conversões</label><input class="input" id="capiToken" value="${esc(s.capi_token)}" placeholder="EAAB..."><small>Gerenciador de Eventos → seu pixel → Configurações → Gerar token de acesso.</small></div>
-        <button class="btn primary" id="saveCapi">Salvar</button>
+        <h3>API de Conversões do Meta (Pixel) <span class="sub"><span class="badge ${s.capi_enabled==='1'?'approved':'pending'}">${s.capi_enabled==='1'?'Envio habilitado':'Desativado'}</span></span></h3>
+        <p class="muted">Envie compras aprovadas da loja ao pixel escolhido, usando a autorização do Facebook. E-mail e telefone são protegidos por hash antes do envio.</p>
+        <div class="field"><label>Modo de configuração</label><select class="input" id="capiMode"><option value="auto" ${s.capi_mode==='auto'||(!s.capi_mode&&!s.pixel_id)?'selected':''}>Automático — conexão Facebook</option><option value="manual" ${s.capi_mode==='manual'||(!s.capi_mode&&s.pixel_id)?'selected':''}>Manual — token da API de Conversões</option></select></div>
+        <div id="capiAuto">
+          <div class="field"><label>Conta de anúncios conectada</label><select class="input" id="capiAccount"><option value="">Selecione a conta</option>${accounts.filter(a=>a.enabled&&a.profile_id&&!a.id.startsWith('act_demo')).map(a=>'<option value="'+esc(a.id)+'" '+(s.capi_account_id===a.id?'selected':'')+'>'+esc(a.name)+' · '+esc(a.id)+'</option>').join('')}</select></div>
+          <div class="field"><label>Pixel / conjunto de dados</label><select class="input" id="capiPixel"><option value="">Selecione a conta primeiro</option></select><div class="row" style="margin-top:8px"><button class="btn sm" id="capiRefresh">Buscar pixels</button><button class="btn sm" id="capiCreate">Criar pixel</button></div><small id="capiStatus">Escolha a conta para consultar os pixels autorizados.</small></div>
+          <label class="row" style="margin:12px 0"><input type="checkbox" id="capiUnattributed" ${s.capi_include_unattributed==='1'?'checked':''}> Enviar também compras sem UTMs (somente se pertencerem à mesma loja)</label>
+          <p class="muted" style="font-size:12px">Pedidos de outras contas de anúncio ou sem correspondência segura não são enviados a este pixel. Se a Meta não aceitar a credencial do perfil para a API de Conversões, reconecte o perfil ou use o modo manual.</p>
+        </div>
+        <div id="capiManual" hidden>
+          <div class="field"><label>ID do Pixel</label><input class="input" id="pixelId" value="${esc(s.capi_mode==='auto'?s.capi_manual_pixel_id||'':s.pixel_id)}" placeholder="123456789012345"></div>
+          <div class="field"><label>Token da API de Conversões</label><input type="password" autocomplete="new-password" class="input" id="capiToken" placeholder="${s.capi_token?'Token anterior salvo — deixe em branco para mantê-lo no mesmo pixel':'EAAB...'}"><small>Gerenciador de Eventos → seu pixel → Configurações → Gerar token de acesso.</small></div>
+        </div>
+        <div class="row" style="margin:14px 0"><label class="switch"><input type="checkbox" id="capiOn" ${s.capi_enabled==='1'?'checked':''}><span></span></label> Enviar compras aprovadas para o Pixel</div>
+        <p class="muted" style="font-size:12px">A seleção confirma acesso de leitura ao pixel; o envio só será confirmado após uma compra real. Use consentimento e a mesma identificação de evento no site para deduplicar eventos de navegador e servidor.</p>
+        <button class="btn primary" id="saveCapi">Salvar / ativar rastreamento</button>
       </div>
       <div class="card">
         <h3>API de pedidos</h3>
@@ -993,10 +1003,35 @@ Content-Type: application/json
   $$('[data-delinteg]', c).forEach((b) => b.onclick = () => modal('Excluir integração', '<p>A URL deixará de receber vendas. As vendas já recebidas continuam salvas.</p>', {
     okText: 'Excluir', onOk: async () => { await api(`/api/integrations/${b.dataset.delinteg}`, { method: 'DELETE' }); reload(); },
   }));
-  $('#saveCapi', c).onclick = async () => {
-    await api('/api/settings', { method: 'PUT', body: { capi_enabled: $('#capiOn', c).checked ? '1' : '0', pixel_id: $('#pixelId', c).value.trim(), capi_token: $('#capiToken', c).value.trim() } });
-    await loadBasics(); toast('Configuração do Pixel salva!', 'ok');
+  const pm=$('#capiMode',c),pa=$('#capiAccount',c),pp=$('#capiPixel',c),ps=$('#capiStatus',c),pr=$('#capiRefresh',c),pc=$('#capiCreate',c),save=$('#saveCapi',c);
+  let pixelRequest=0;
+  const fillPixels=(list,preferred)=>{pp.innerHTML='<option value="">Selecione o pixel</option>'+list.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.name)+' · '+esc(p.id)+'</option>').join('');pp.value=list.some(p=>p.id===preferred)?preferred:list.length===1?list[0].id:'';};
+  const fetchPixels=async(preferred='')=>{
+   const account=pa.value,seq=++pixelRequest;pp.innerHTML='<option value="">Buscando pixels...</option>';pp.disabled=true;pr.disabled=true;pc.disabled=true;
+   if(!account){pp.innerHTML='<option value="">Selecione a conta primeiro</option>';ps.textContent='Selecione uma conta de anúncios ativa. Se não houver, conecte o Facebook acima.';pr.disabled=false;return;}
+   ps.textContent='Consultando a Meta...';
+   try{const r=await api('/api/meta/pixels?account_id='+encodeURIComponent(account));if(seq!==pixelRequest)return;fillPixels(r.pixels,preferred);ps.textContent=r.pixels.length?r.pixels.length+' pixel(s) autorizado(s). Selecione o pixel da loja.':'Nenhum pixel disponível. Crie um pixel ou autorize o acesso na Meta.';}
+   catch(e){if(seq!==pixelRequest)return;pp.innerHTML='<option value="">Não foi possível consultar</option>';ps.textContent=e.message;}
+   finally{if(seq===pixelRequest){pp.disabled=false;pr.disabled=false;pc.disabled=false;}}
   };
+  const changeMode=()=>{$('#capiAuto',c).hidden=pm.value==='manual';$('#capiManual',c).hidden=pm.value!=='manual';if(pm.value==='auto'&&pa.value)fetchPixels(s.capi_account_id===pa.value?s.pixel_id:'');};
+  pm.onchange=changeMode;
+  pa.onchange=()=>fetchPixels(s.capi_account_id===pa.value?s.pixel_id:'');
+  pr.onclick=()=>fetchPixels(pp.value);
+  pc.onclick=()=>{const account=pa.value;if(!account){toast('Selecione a conta de anúncios primeiro.','err');return;}
+   modal('Criar pixel na Meta','<p>Será criado um novo pixel na conta selecionada. Isso não instala o pixel no site nem ativa o envio de compras.</p><div class="field"><label>Nome do pixel</label><input class="input" id="newPixelName" maxlength="100" placeholder="Pixel da minha loja"></div>',{okText:'Confirmar criação',onOk:async m=>{const r=await api('/api/meta/pixels',{body:{account_id:account,name:$('#newPixelName',m).value.trim(),confirmed:true}});toast('Pixel criado. Selecione e salve para habilitar.','ok');if(pa.value===account)await fetchPixels(r.pixel.id);}});
+  };
+  save.onclick=async()=>{
+   const enabled=$('#capiOn',c).checked,mode=pm.value==='manual'?'manual':'auto';
+   const payload=enabled?{enabled,mode,confirmed:true,pixel_id:mode==='auto'?pp.value:$('#pixelId',c).value.trim(),...(mode==='auto'?{account_id:pa.value,include_unattributed:$('#capiUnattributed',c).checked}:{token:$('#capiToken',c).value.trim()})}:{enabled:false};
+   if(enabled&&!payload.pixel_id){toast('Selecione um pixel válido.','err');return;}
+   const apply=async()=>{save.disabled=true;try{await api('/api/meta/capi',{method:'PUT',body:payload});await loadBasics();toast(enabled?'Configuração salva. Recebimento depende da primeira compra real.':'Envio de conversões desativado.','ok');await reload();}catch(e){toast(e.message,'err');}finally{save.disabled=false;}};
+   if(!enabled){await apply();return;}
+   modal('Ativar envio de conversões','<p>Você autoriza o Trackfy a enviar as próximas compras aprovadas da loja e identificadores protegidos por hash ao pixel <b>'+esc(payload.pixel_id)+'</b> da Meta. Confirme que pertence à loja e que existe base legal para compartilhar esses dados.</p><p class="muted">O modo automático usa a credencial da conta conectada, se a Meta permitir o envio. Nenhum evento de teste será criado.</p>',{okText:'Autorizar e ativar',onOk:apply});
+  };
+  if(!s.capi_mode&&!s.pixel_id)pm.value='auto';
+  if(!pa.value&&accounts.filter(a=>a.enabled&&a.profile_id&&!a.id.startsWith('act_demo')).length===1)pa.value=accounts.filter(a=>a.enabled&&a.profile_id&&!a.id.startsWith('act_demo'))[0].id;
+  changeMode();
   $('#regenToken', c).onclick = () => modal('Gerar novo token', '<p>O token atual vai parar de funcionar imediatamente.</p>', {
     okText: 'Gerar', onOk: async () => { await api('/api/user/api-token', { method: 'POST' }); await loadBasics(); reload(); },
   });
