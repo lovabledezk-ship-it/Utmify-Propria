@@ -63,16 +63,48 @@ function toast(msg, type = '') {
   setTimeout(() => el.remove(), 4200);
 }
 
+// Short-lived private memory cache. Never persist credentials, settings,
+// webhook URLs, messages, or customer records to browser storage.
+const READ_TTL=25000,READ_LIMIT=24,readCache=new Map(),pendingReads=new Map();
+const CACHE_PATHS=new Set(['/api/dashboard','/api/campaigns','/api/automation/status','/api/meta/accounts','/api/meta/profiles','/api/products','/api/expenses']);
+let readGeneration=0;
+function invalidateReads(){readGeneration++;readCache.clear();pendingReads.clear();}
+function cacheable(url){return CACHE_PATHS.has(url.split('?')[0]);}
 async function api(url, opts = {}) {
-  const r = await fetch(url, {
-    method: opts.method || (opts.body ? 'POST' : 'GET'),
-    headers: opts.body ? { 'Content-Type': 'application/json' } : {},
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
-  const j = await r.json().catch(() => ({}));
-  if (r.status === 401 && !url.startsWith('/api/auth')) { state.user = null; renderAuth(); throw new Error(j.error || 'Sessão expirada'); }
-  if (!r.ok) throw new Error(j.error || `Erro ${r.status}`);
+ const method=opts.method||(opts.body?'POST':'GET'),uid=state.user?.id;
+ const auto=method==='POST'&&url==='/api/meta/sync'&&opts.body?.automatic===true;
+ const mutation=method!=='GET'&&!auto;
+ if(mutation)invalidateReads();
+ const useCache=method==='GET'&&!!uid&&cacheable(url)&&!opts.fresh;
+ const key=uid+':'+url,gen=readGeneration;
+ if(useCache){
+  const hit=readCache.get(key);
+  if(hit&&Date.now()-hit.at<READ_TTL)return structuredClone(hit.value);
+  if(pendingReads.has(key))return structuredClone(await pendingReads.get(key));
+ }
+ const request=(async()=>{
+  const r=await fetch(url,{method,headers:opts.body?{'Content-Type':'application/json'}:{},body:opts.body?JSON.stringify(opts.body):undefined,cache:'no-store'});
+  const j=await r.json().catch(()=>({}));
+  if(r.status===401&&!url.startsWith('/api/auth')){
+   if(state.user?.id===uid){invalidateReads();state.user=null;renderAuth();}
+   throw new Error(j.error||'Sessão expirada');
+  }
+  if(!r.ok)throw new Error(j.error||'Erro '+r.status);
+  if(uid&&state.user?.id!==uid&&!url.startsWith('/api/auth'))throw new Error('Sessão alterada');
+  if(mutation||(auto&&j.results?.some(x=>!x.skipped)))invalidateReads();
+  if(useCache&&gen===readGeneration&&uid===state.user?.id){
+   readCache.delete(key);readCache.set(key,{at:Date.now(),value:j});
+   while(readCache.size>READ_LIMIT)readCache.delete(readCache.keys().next().value);
+  }
   return j;
+ })();
+ if(useCache)pendingReads.set(key,request);
+ try{return useCache?structuredClone(await request):await request;}
+ finally{if(useCache&&pendingReads.get(key)===request)pendingReads.delete(key);}
+}
+async function readBatch(paths){
+ const query=new URLSearchParams();paths.forEach(p=>query.append('path',p));
+ return (await api('/api/panel/read?'+query)).data;
 }
 
 function modal(title, bodyHtml, { okText = 'Salvar', onOk, wide = false, hideOk = false } = {}) {
@@ -122,7 +154,7 @@ const state = {
   orders: { status: 'all', method: 'all', q: '', page: 1 },
   charts: [],
   timer: null,
-  autoBusy:false,routeBusy:false,autoCheckAt:0,routeId:0,
+  autoBusy:false,syncBusy:false,routeBusy:false,autoCheckAt:0,routeId:0,
 };
 
 const PRESETS = [
@@ -169,7 +201,7 @@ function localTime(iso) {
 async function boot() {
   try {
     const me = await api('/api/auth/me');
-    state.user = me.user;
+    invalidateReads();state.autoCheckAt=0;state.user = me.user;
     state.firstAdmin=!me.hasUsers;
     if (!me.user) return renderAuth(!me.hasUsers && me.cadastro !== false, me.cadastro !== false);
     await loadBasics();
@@ -180,7 +212,7 @@ async function boot() {
   }
 }
 async function loadBasics() {
-  const [s, a] = await Promise.all([api('/api/settings'), api('/api/meta/accounts')]);
+  const [s, a] = await readBatch(['/api/settings','/api/meta/accounts']);
   state.settings = s;
   state.tz = Number.isFinite(Number(s.tz_offset))&&s.tz_offset!==''?Number(s.tz_offset):-3;
   state.accounts = a.accounts.filter((x) => x.enabled);
@@ -188,7 +220,7 @@ async function loadBasics() {
 }
 
 function renderAuth(register = false, podeCadastrar = true) {
-  clearInterval(state.timer);
+  invalidateReads();state.routeBusy=false;state.routeId++;clearInterval(state.timer);
   const feats = ['Faturamento, gastos, lucro e ROAS em tempo real', 'Vendas cruzadas por campanha, conjunto e anúncio', 'Liga/desliga e orçamento direto pelo painel', 'Webhooks: Kiwify, Hotmart, Eduzz, Perfect Pay e mais', 'Envio de compras para a API de Conversões do Meta'];
   $('#app').innerHTML = `
   <div class="auth">
@@ -274,6 +306,7 @@ function renderShell() {
   </div>`;
   $('#logout').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }); state.user = null; renderAuth(); };
   $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
+  $$('.nav a').forEach(a=>a.addEventListener('pointerenter',()=>prefetchPage(a.dataset.page),{passive:true}));
   clearInterval(state.timer);state.timer=setInterval(()=>autoTick(),60000);setTimeout(()=>autoTick(),3000);
 }
 
@@ -309,7 +342,7 @@ function renderFilters(show) {
     store.set('from', state.from); store.set('to', state.to);
     setPreset('custom');
   };
-  $('#refreshBtn').onclick = () => route();
+  $('#refreshBtn').onclick = () => {invalidateReads();route();};
 }
 document.addEventListener('click', () => $('#datePop')?.classList.remove('open'));
 function setPreset(p) { state.preset = p; store.set('preset', p); route(); }
@@ -345,16 +378,31 @@ function canAutoRefresh(){
  if(window.getSelection?.()?.toString())return false;
  return true;
 }
+function prefetchPage(page){
+ if(!state.user||!state.settings||document.hidden||page===currentPage()||navigator.connection?.saveData)return;
+ const url=page==='dashboard'?'/api/dashboard?'+qs():page==='campanhas'?'/api/campaigns?'+qs({level:state.level,parents:parentsFor(state.level).join(',')}):page==='automacao'?'/api/automation/status':null;
+ if(url)api(url).catch(()=>{});
+}
+async function autoSyncDue(){
+ if(state.syncBusy||!state.user||document.hidden||state.settings?.auto_sync==='0'||Date.now()-state.autoCheckAt<55000)return;
+ const now=Date.now(),due=state.accounts.some(a=>a.profile_id&&!a.id.startsWith('act_demo')&&(!a.sync_attempt_at&&!a.last_sync||now-Date.parse(a.sync_attempt_at||a.last_sync)>=15*60000));
+ if(!due)return;
+ const uid=state.user.id;state.syncBusy=true;state.autoCheckAt=now;
+ try{
+  const r=await api('/api/meta/sync',{body:{automatic:true}});
+  if(state.user?.id===uid&&r.results?.some(x=>!x.skipped)){
+   await loadBasics();
+   if(canAutoRefresh())await route();
+  }else if(state.user?.id===uid){await loadBasics();}
+ }catch(e){/* Keep navigation responsive; errors remain available in diagnostics. */}
+ finally{state.syncBusy=false;}
+}
 async function autoTick(){
  if(state.autoBusy||!canAutoRefresh())return;
  const uid=state.user.id;state.autoBusy=true;
- try{
-  if(state.settings?.auto_sync!=='0'&&state.accounts.some(a=>a.profile_id&&!a.id.startsWith('act_demo'))&&Date.now()-state.autoCheckAt>=55000){
-   state.autoCheckAt=Date.now();
-   try{const r=await api('/api/meta/sync',{body:{automatic:true}});if(state.user?.id===uid&&r.results?.some(x=>!x.skipped))await loadBasics();}catch(e){/* The diagnostics show sync status; do not interrupt the user's work. */}
-  }
-  if(state.user?.id===uid&&canAutoRefresh())await route();
- }finally{state.autoBusy=false;}
+ try{if(state.user?.id===uid)await route();}
+ finally{state.autoBusy=false;}
+ if(state.user?.id===uid)autoSyncDue();
 }
 window.addEventListener('hashchange', route);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)autoTick();});
@@ -481,7 +529,8 @@ const METHOD_INFO = {
 };
 
 async function pageDashboard(c) {
-  const d = await api('/api/dashboard?' + qs());
+  const renderKey=qs();const d=await api('/api/dashboard?'+renderKey);
+  if(currentPage()!=='dashboard'||renderKey!==qs())return;
   const k = d.cards;
   const [from, to] = computeRange();
   const noData = !k.total_count && !k.spend;
@@ -621,7 +670,9 @@ function parentsFor(level) {
 
 async function pageCampaigns(c) {
   const level = state.level;
-  const data = await api('/api/campaigns?' + qs({ level, parents: parentsFor(level).join(',') }));
+  const renderKey=qs({level,parents:parentsFor(level).join(',')});
+  const data=await api('/api/campaigns?'+renderKey);
+  if(currentPage()!=='campanhas'||renderKey!==qs({level:state.level,parents:parentsFor(state.level).join(',')}))return;
   const hasAccounts = state.accounts.length > 0;
   const sel = state.sel[level];
 
@@ -748,7 +799,9 @@ function campRow(r, level, sel) {
 const STATUS = { approved: 'Aprovada', pending: 'Pendente', refunded: 'Reembolsada', chargeback: 'Chargeback', refused: 'Recusada' };
 async function pageOrders(c) {
   const o = state.orders;
-  const d = await api('/api/orders?' + qs({ status: o.status, method: o.method, q: o.q, page: o.page }));
+  const renderKey=qs({status:o.status,method:o.method,q:o.q,page:o.page});
+  const d=await api('/api/orders?'+renderKey);
+  if(currentPage()!=='vendas'||renderKey!==qs({status:o.status,method:o.method,q:o.q,page:o.page}))return;
   c.innerHTML = `
     <div class="row" style="margin-bottom:14px">
       <input class="input" id="oq" placeholder="Buscar cliente, e-mail, produto, campanha..." style="max-width:320px" value="${esc(o.q)}">
@@ -900,7 +953,7 @@ const PLAT_HELP = {
   perfectpay: 'Perfect Pay → Ferramentas → Webhook → Adicionar. Cole a URL e selecione todos os status.',
 };
 async function pageIntegrations(c) {
-  const [prof, acc, integ, fb] = await Promise.all([api('/api/meta/profiles'), api('/api/meta/accounts'), api('/api/integrations'),api('/api/meta/login/config')]);
+  const [prof, acc, integ, fb] = await readBatch(['/api/meta/profiles','/api/meta/accounts','/api/integrations','/api/meta/login/config']);
   if(currentPage()!=='integracoes')return;
   const fbResult=new URLSearchParams(location.hash.split('?')[1]||'').get('facebook');
   if(fbResult){const messages={connected:'Facebook conectado! Ative as contas de anúncio que deseja acompanhar.',session:'Sua sessão expirou. Entre no Trackfy e tente novamente.',invalid:'Autorização expirada ou inválida. Tente novamente.',cancelled:'Autorização cancelada.',different:'Você autorizou outro perfil. Use Conectar com Facebook para adicioná-lo.',noaccounts:'Nenhuma conta de anúncios autorizada foi encontrada.',failed:'A Meta não confirmou a conexão. Confira permissões e configuração do aplicativo.'};toast(messages[fbResult]||'Confira a conexão.',fbResult==='connected'?'ok':'err');history.replaceState(null,'',location.pathname+location.search+'#/integracoes');}
@@ -1089,13 +1142,13 @@ async function pageAutomation(c){
  row('UTMs e atribuição',p.no_ids?'warning':p.recent_paid?'ok':'pending',p.no_ids+' de '+p.recent_paid+' compra(s) aprovada(s) nos últimos 7 dias sem IDs explícitos de anúncio/campanha/conjunto. Instale o script no site e configure os parâmetros nos anúncios.','#/utms','Configurar UTMs')+
  row('ChatGPT',ch.connected?'ok':'pending',ch.connected+' autorização(ões) ativa(s), '+ch.pending+' proposta(s) aguardando aprovação. Alterações de campanha e orçamento exigem confirmação.','#/chatgpt','Abrir ChatGPT')+
  row('Taxas e custos','pending','Taxas informadas pelo gateway prevalecem; as demais usam os valores configurados. Impostos e custos de produtos precisam refletir as condições reais da empresa.','#/taxas','Conferir custos')+'</div>';
- $('#autoReload',c).onclick=()=>pageAutomation(c);
+ $('#autoReload',c).onclick=()=>{invalidateReads();pageAutomation(c);};
  $('#autoEnabled',c).onchange=async e=>{const input=e.currentTarget,enabled=input.checked;input.disabled=true;try{await api('/api/automation/settings',{method:'PUT',body:{enabled}});await loadBasics();await pageAutomation(c);toast(enabled?'Automação ativada':'Automação pausada','ok');}catch(err){input.checked=!enabled;toast(err.message,'err');}finally{input.disabled=false;}};
  $('#autoRun',c).onclick=async e=>{const b=e.currentTarget;b.disabled=true;try{const r=await api('/api/meta/sync',{body:{days:7}});await loadBasics();await pageAutomation(c);toast(r.results?.some(x=>x.error)?'Sincronização com pendências; confira os estados.':r.skipped?'Nenhuma conta disponível ou tentativa recente.':'Sincronização concluída.',r.results?.some(x=>x.error)?'err':'ok');}catch(err){toast(err.message,'err');}finally{b.disabled=false;}};
 }
 
 async function pageTaxes(c) {
-  const [p, e, integ] = await Promise.all([api('/api/products'), api('/api/expenses'), api('/api/integrations')]);
+  const [p, e, integ] = await readBatch(['/api/products','/api/expenses','/api/integrations']);
   const s = state.settings;
   let fees = {};
   try { fees = JSON.parse(s.gateway_fees || '{}'); } catch { /* ignora */ }
@@ -1372,7 +1425,7 @@ async function waMessages(l){
 }
 async function pageX1(c){
  const x=x1state,today=ymd(todayLocal());x.from||=today;x.to||=today;
- const [data,conns,central,payments]=await Promise.all([api('/api/wa/report?'+new URLSearchParams({from:x.from,to:x.to,q:x.q,stage:x.stage,page:x.page,connection:x.connection||''})),api('/api/wa/connections'),api('/api/wa/app'),api('/api/integrations')]);
+ const [data,conns,central,payments]=await readBatch(['/api/wa/report?'+new URLSearchParams({from:x.from,to:x.to,q:x.q,stage:x.stage,page:x.page,connection:x.connection||''}),'/api/wa/connections','/api/wa/app','/api/integrations']);
  if(currentPage()!=='x1')return;
  const app=central.app,isAdmin=state.user?.role==='admin',k=data.summary,connections=conns.connections,active=connections.filter(v=>v.enabled&&v.last_event_at).length,waReady=!!(app?.verified_at&&app?.config_id&&!app?.config_conflict);
  const stageOpts=Object.entries(X1_STAGES).filter(([s])=>s!=='clicked');
@@ -1407,7 +1460,7 @@ async function pageX1(c){
 
 async function pageAdmin(c){
  if(state.user?.role!=='admin')return;
- const [d,a,fb]=await Promise.all([api('/api/admin/clients'),api('/api/wa/app'),api('/api/meta/login/config')]);
+ const [d,a,fb]=await readBatch(['/api/admin/clients','/api/wa/app','/api/meta/login/config']);
  if(currentPage()!=='admin')return;
  const app=a.app;
  c.innerHTML='<div class="x1-head"><div><h2>Administração do Trackfy</h2><p class="muted">Uma integração oficial para todos os clientes. Cada usuário tem seu próprio painel.</p></div><button class="btn primary" id="inviteClient">Convidar cliente</button></div>'+
