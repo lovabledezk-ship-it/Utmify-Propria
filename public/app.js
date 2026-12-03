@@ -122,6 +122,7 @@ const state = {
   orders: { status: 'all', method: 'all', q: '', page: 1 },
   charts: [],
   timer: null,
+  autoBusy:false,routeBusy:false,autoCheckAt:0,routeId:0,
 };
 
 const PRESETS = [
@@ -181,7 +182,7 @@ async function boot() {
 async function loadBasics() {
   const [s, a] = await Promise.all([api('/api/settings'), api('/api/meta/accounts')]);
   state.settings = s;
-  state.tz = Number(s.tz_offset) || -3;
+  state.tz = Number.isFinite(Number(s.tz_offset))&&s.tz_offset!==''?Number(s.tz_offset):-3;
   state.accounts = a.accounts.filter((x) => x.enabled);
   if (state.account !== 'all' && !state.accounts.some((x) => x.id === state.account)) state.account = 'all';
 }
@@ -228,6 +229,7 @@ const logo = () => `<div class="brand-logo"><svg width="18" height="18" viewBox=
 /* ================= layout ================= */
 const PAGES = {
   dashboard: { title: 'Resumo', icon: 'dash', render: pageDashboard, filters: true },
+  automacao: { title: 'Automação', icon: 'refresh', render: pageAutomation },
   campanhas: { title: 'Campanhas', icon: 'ads', render: pageCampaigns, filters: true },
   vendas: { title: 'Vendas', icon: 'cart', render: pageOrders, filters: true },
   x1: { title: 'WhatsApp X1', icon: 'whatsapp', render: pageX1 },
@@ -250,7 +252,7 @@ function renderShell() {
         <div class="nav-label">Análise</div>
         ${['dashboard', 'campanhas', 'vendas'].map(nav).join('')}
         <div class="nav-label">Rastreamento</div>
-        ${['x1', 'utms', 'integracoes', 'chatgpt'].map(nav).join('')}
+        ${['automacao', 'x1', 'utms', 'integracoes', 'chatgpt'].map(nav).join('')}
         <div class="nav-label">Conta</div>
         ${['taxas', 'config'].map(nav).join('')}
         ${u.role==='admin'?'<div class="nav-label">Plataforma</div>'+nav('admin'):''}
@@ -272,6 +274,7 @@ function renderShell() {
   </div>`;
   $('#logout').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }); state.user = null; renderAuth(); };
   $('#menuBtn').onclick = () => $('#sidebar').classList.toggle('open');
+  clearInterval(state.timer);state.timer=setInterval(()=>autoTick(),60000);setTimeout(()=>autoTick(),3000);
 }
 
 function renderFilters(show) {
@@ -317,7 +320,7 @@ function currentPage() {
 }
 async function route() {
   if (!state.user) return;
-  clearInterval(state.timer);
+  const renderId=++state.routeId;state.routeBusy=true;
   state.charts = [];
   const k = currentPage();
   const p = PAGES[k];
@@ -326,12 +329,35 @@ async function route() {
   $('#pageTitle').textContent = p.title;
   document.title = `${p.title} · ${MARCA.nome}`;
   renderFilters(p.filters);
-  const c = $('#content');
-  if (!c.dataset.page || c.dataset.page !== k) c.innerHTML = '<div class="loading"><div class="spin"></div></div>';
-  c.dataset.page = k;
-  try { await p.render(c); } catch (e) { c.innerHTML = `<div class="empty"><h4>Erro ao carregar</h4>${esc(e.message)}</div>`; }
+  let c=$('#content');
+  if(c.dataset.page!==k||c.dataset.rendering==='1'){
+    const fresh=document.createElement('main');fresh.id='content';fresh.className='content';fresh.innerHTML='<div class="loading"><div class="spin"></div></div>';c.replaceWith(fresh);c=fresh;
+  }
+  c.dataset.page=k;c.dataset.rendering='1';
+  try { await p.render(c); } catch (e) { if(renderId===state.routeId&&state.user)c.innerHTML='<div class="empty"><h4>Erro ao carregar</h4>'+esc(e.message)+'<div style="margin-top:12px"><button class="btn" id="retryPage">Tentar novamente</button></div></div>';const retry=$('#retryPage',c);if(retry)retry.onclick=()=>route(); }
+  finally{c.dataset.rendering='0';if(renderId===state.routeId)state.routeBusy=false;}
+}
+const AUTO_REFRESH_PAGES=new Set(['dashboard','campanhas','vendas','x1','automacao']);
+function canAutoRefresh(){
+ if(!state.user||state.routeBusy||document.hidden||!AUTO_REFRESH_PAGES.has(currentPage()))return false;
+ if($('.modal-bg')||$('.date-pop .pop.open')||document.activeElement?.matches('input,select,textarea,[contenteditable="true"]'))return false;
+ if(currentPage()==='campanhas'&&Object.values(state.sel).some(v=>v.size))return false;
+ if(window.getSelection?.()?.toString())return false;
+ return true;
+}
+async function autoTick(){
+ if(state.autoBusy||!canAutoRefresh())return;
+ const uid=state.user.id;state.autoBusy=true;
+ try{
+  if(state.settings?.auto_sync!=='0'&&state.accounts.some(a=>a.profile_id&&!a.id.startsWith('act_demo'))&&Date.now()-state.autoCheckAt>=55000){
+   state.autoCheckAt=Date.now();
+   try{const r=await api('/api/meta/sync',{body:{automatic:true}});if(state.user?.id===uid&&r.results?.some(x=>!x.skipped))await loadBasics();}catch(e){/* The diagnostics show sync status; do not interrupt the user's work. */}
+  }
+  if(state.user?.id===uid&&canAutoRefresh())await route();
+ }finally{state.autoBusy=false;}
 }
 window.addEventListener('hashchange', route);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)autoTick();});
 window.addEventListener('resize', debounce(() => state.charts.forEach((fn) => fn()), 150));
 
 /* ================= graficos (SVG) ================= */
@@ -550,7 +576,7 @@ async function pageDashboard(c) {
   $('#sources').innerHTML = bars(d.sources);
 
   // atualizacao automatica a cada 60s quando o periodo inclui hoje
-  if (to >= ymd(todayLocal())) state.timer = setInterval(() => { if (currentPage() === 'dashboard' && !document.hidden) route(); }, 60000);
+
 }
 
 async function loadDemoData() {
@@ -888,7 +914,7 @@ async function pageIntegrations(c) {
           ${a.account_status && a.account_status !== 1 ? '<span class="badge refused">Inativa/bloqueada</span>' : ''}
         </div>`).join('') : '<p class="dim">As contas aparecem aqui depois de conectar um perfil.</p>'}
         ${accounts.some((a) => a.enabled && !a.id.startsWith('act_demo')) ? `<div class="row" style="margin-top:14px"><select class="input" id="syncDays" style="width:auto"><option value="3">Últimos 3 dias</option><option value="7" selected>Últimos 7 dias</option><option value="30">Últimos 30 dias</option><option value="90">Últimos 90 dias</option></select><button class="btn" id="syncNow">${icon('refresh')} Sincronizar agora</button></div>
-          <p class="dim" style="font-size:12px">A sincronização automática roda a cada 15 minutos.</p>` : ''}
+          <p class="dim" style="font-size:12px">Atualização automática: a cada 15 min por conta enquanto o painel está aberto, mais a rotina diária no servidor. <a href="#/automacao">Ver diagnóstico</a>.</p>` : ''}
       </div>
       <div class="card">
         <h3>Plataformas de venda e gateways (webhooks) <span class="sub"><button class="btn sm primary" id="addInteg">${icon('plus')} Nova integração</button></span></h3>
@@ -1038,6 +1064,26 @@ Content-Type: application/json
 }
 
 /* ---------- Taxas e custos ---------- */
+async function pageAutomation(c){
+ const d=await api('/api/automation/status');if(currentPage()!=='automacao')return;
+ const a=d.accounts,p=d.payments,w=d.whatsapp,px=d.pixel,ch=d.chatgpt;
+ const good=a.filter(x=>!x.expired&&!x.has_error&&x.last_sync&&Date.now()-Date.parse(x.last_sync)<86400000).length;
+ const row=(title,kind,body,href,label)=>'<div class="card x1-section"><div class="row"><h3>'+esc(title)+'</h3><div class="grow"></div><span class="badge '+(kind==='ok'?'approved':'pending')+'">'+(kind==='ok'?'Em funcionamento':kind==='pending'?'Pendente':'Atenção')+'</span></div><p class="muted">'+esc(body)+'</p>'+(href?'<a class="btn sm" href="'+href+'">'+esc(label||'Configurar')+'</a>':'')+'</div>';
+ c.innerHTML='<div class="x1-head"><div><h2>Central de automação</h2><p class="muted">Acompanhe integrações, dados recebidos e ações que ainda dependem de autorização. Diagnóstico em '+esc(localTime(d.checked_at))+'.</p></div><button class="btn" id="autoReload">'+icon('refresh')+' Atualizar</button></div>'+
+ '<div class="card x1-section"><div class="row"><h3>Sincronização automática Meta Ads</h3><div class="grow"></div><span class="badge '+(d.automatic?'approved':'pending')+'">'+(d.automatic?'Ativada':'Pausada')+'</span></div><p class="muted">Com o painel aberto, tenta atualizar contas ativas a cada 15 minutos, respeitando limites de tempo. Com o painel fechado, a rotina diária da Vercel processa as contas disponíveis. A atualização do painel ocorre a cada minuto, sem interferir na edição.</p><label class="row"><input type="checkbox" id="autoEnabled" '+(d.automatic?'checked':'')+'> Manter sincronização automática</label><div class="row" style="margin-top:12px"><button class="btn primary" id="autoRun">Sincronizar agora</button><a class="btn" href="#/integracoes">Gerenciar contas</a></div>'+
+ (a.length?'<div class="table-wrap" style="margin-top:16px"><table><thead><tr><th class="l">Conta</th><th>Última atualização</th><th>Última tentativa</th><th class="l">Estado</th></tr></thead><tbody>'+a.map(x=>'<tr><td class="l">'+esc(x.name)+'</td><td>'+esc(x.last_sync?localTime(x.last_sync):'Nunca')+'</td><td>'+esc(x.last_attempt?localTime(x.last_attempt):'—')+'</td><td class="l">'+esc(x.expired?'Reconectar Facebook':x.has_error?'Falha na sincronização':x.expires_soon?'Autorização vence em breve':!x.last_sync?'Aguardando sincronização':'Conectada')+'</td></tr>').join('')+'</tbody></table></div>':'<p class="muted">Conecte e ative uma conta de anúncios em Integrações.</p>')+'</div>'+
+ '<div class="grid two">'+
+ row('Pagamentos e vendas',p.recent_orders||p.receiving?'ok':'pending',p.integrations+' integração(ões) cadastrada(s), '+p.receiving+' com eventos recebidos. '+p.recent_orders+' pedidos nos últimos 7 dias. '+(p.latest?'Última atualização: '+localTime(p.latest)+'.':'Conecte seu checkout/gateway para receber pagamentos.'),'#/integracoes','Configurar gateway')+
+ row('WhatsApp X1',w.receiving?'ok':w.wrong_config?'warning':'pending',w.wrong_config?'Configuration ID do WhatsApp está igual ao do Facebook Ads. É necessário um Embedded Signup exclusivo.':w.receiving?w.receiving+' número(s) já receberam eventos.':w.connected?'Número autorizado; aguardando mensagens reais.':w.webhook_verified?'Webhook verificado; falta concluir autorização de um número.':'Webhook e autorização pendentes.','#/x1','Ver WhatsApp')+
+ row('Pixel e API de Conversões',!px.enabled?'pending':px.errors?'warning':px.sent?'ok':'pending',!px.enabled?'Selecione e autorize um pixel em Integrações.':'Envio habilitado ('+px.mode+'). '+px.sent+' envio(s) confirmado(s) pela Meta e '+px.errors+' erro(s) entre os pedidos dos últimos 7 dias. '+(!px.sent?'Aguardando compra real.':''),'#/integracoes','Gerenciar Pixel')+
+ row('UTMs e atribuição',p.no_ids?'warning':p.recent_paid?'ok':'pending',p.no_ids+' de '+p.recent_paid+' compra(s) aprovada(s) nos últimos 7 dias sem IDs explícitos de anúncio/campanha/conjunto. Instale o script no site e configure os parâmetros nos anúncios.','#/utms','Configurar UTMs')+
+ row('ChatGPT',ch.connected?'ok':'pending',ch.connected+' autorização(ões) ativa(s), '+ch.pending+' proposta(s) aguardando aprovação. Alterações de campanha e orçamento exigem confirmação.','#/chatgpt','Abrir ChatGPT')+
+ row('Taxas e custos','pending','Taxas informadas pelo gateway prevalecem; as demais usam os valores configurados. Impostos e custos de produtos precisam refletir as condições reais da empresa.','#/taxas','Conferir custos')+'</div>';
+ $('#autoReload',c).onclick=()=>pageAutomation(c);
+ $('#autoEnabled',c).onchange=async e=>{const input=e.currentTarget,enabled=input.checked;input.disabled=true;try{await api('/api/automation/settings',{method:'PUT',body:{enabled}});await loadBasics();await pageAutomation(c);toast(enabled?'Automação ativada':'Automação pausada','ok');}catch(err){input.checked=!enabled;toast(err.message,'err');}finally{input.disabled=false;}};
+ $('#autoRun',c).onclick=async e=>{const b=e.currentTarget;b.disabled=true;try{const r=await api('/api/meta/sync',{body:{days:7}});await loadBasics();await pageAutomation(c);toast(r.results?.some(x=>x.error)?'Sincronização com pendências; confira os estados.':r.skipped?'Nenhuma conta disponível ou tentativa recente.':'Sincronização concluída.',r.results?.some(x=>x.error)?'err':'ok');}catch(err){toast(err.message,'err');}finally{b.disabled=false;}};
+}
+
 async function pageTaxes(c) {
   const [p, e, integ] = await Promise.all([api('/api/products'), api('/api/expenses'), api('/api/integrations')]);
   const s = state.settings;
@@ -1318,7 +1364,7 @@ async function pageX1(c){
  const x=x1state,today=ymd(todayLocal());x.from||=today;x.to||=today;
  const [data,conns,central,payments]=await Promise.all([api('/api/wa/report?'+new URLSearchParams({from:x.from,to:x.to,q:x.q,stage:x.stage,page:x.page,connection:x.connection||''})),api('/api/wa/connections'),api('/api/wa/app'),api('/api/integrations')]);
  if(currentPage()!=='x1')return;
- const app=central.app,isAdmin=state.user?.role==='admin',k=data.summary,connections=conns.connections,active=connections.filter(v=>v.enabled&&v.last_event_at).length,waReady=!!(app?.verified_at&&app?.config_id);
+ const app=central.app,isAdmin=state.user?.role==='admin',k=data.summary,connections=conns.connections,active=connections.filter(v=>v.enabled&&v.last_event_at).length,waReady=!!(app?.verified_at&&app?.config_id&&!app?.config_conflict);
  const stageOpts=Object.entries(X1_STAGES).filter(([s])=>s!=='clicked');
  const source=l=>l.wa_source_type==='ad'?'Meta Ads':l.wa_source_type==='post'?'Post Meta':'Sem origem de anúncio';
  const connectionStatus=v=>!v.enabled?'Pausada':v.last_event_at?'Recebendo mensagens':(v.app_ref?app?.verified_at:v.verified_at)?'Aguardando mensagem':'Aguardando verificação na Meta';
@@ -1355,7 +1401,7 @@ async function pageAdmin(c){
  if(currentPage()!=='admin')return;
  const app=a.app;
  c.innerHTML='<div class="x1-head"><div><h2>Administração do Trackfy</h2><p class="muted">Uma integração oficial para todos os clientes. Cada usuário tem seu próprio painel.</p></div><button class="btn primary" id="inviteClient">Convidar cliente</button></div>'+
- '<div class="card x1-section"><div class="row"><h3>Meta — integração da plataforma</h3><div class="grow"></div><span class="badge '+(app?.verified_at&&app?.config_id?'approved':'pending')+'">'+(app?.verified_at&&app?.config_id?'Configuração local pronta':'Configuração pendente')+'</span></div>'+
+ '<div class="card x1-section"><div class="row"><h3>Meta — integração da plataforma</h3><div class="grow"></div><span class="badge '+(app?.verified_at&&app?.config_id&&!app?.config_conflict?'approved':'pending')+'">'+(app?.verified_at&&app?.config_id&&!app?.config_conflict?'Configuração local pronta':'Configuração pendente')+'</span></div>'+
  '<p class="muted">Configuração única para todos os usuários, inclusive o administrador. Depois de concluir estas etapas, basta conectar o número na aba WhatsApp X1.</p><div style="margin:12px 0"><p>'+(app?'✓':'○')+' 1. Aplicativo Meta cadastrado</p><p>'+(app?.config_id?'✓':'○')+' 2. Embedded Signup configurado</p><p>'+(app?.verified_at?'✓':'○')+' 3. Webhook central verificado</p></div>'+
  (app?'<p><b>'+esc(app.label)+'</b> · App ID '+esc(app.app_id)+'</p><p class="muted">'+(app.config_id?'Configuration ID cadastrado':'Configuration ID pendente')+' · '+(app.verified_at?'Webhook verificado':'Webhook não verificado')+'</p>':'<p>Nenhum aplicativo Meta cadastrado.</p>')+
  '<div class="row"><button class="btn primary" id="platformMeta">'+(app?'Editar Meta':'Configurar Meta')+'</button>'+(app?'<button class="btn" id="platformWebhook">Webhook central</button><button class="btn" id="platformImport">Importar meus números</button>':'')+'</div>'+
