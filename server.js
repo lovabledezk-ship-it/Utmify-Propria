@@ -91,20 +91,19 @@ async function currentUser(req) {
   if (!s || s.expires < Date.now()) return null;
   return s;
 }
-async function baseUrl(req, userId) {
-  const s = userId ? await getSettings(userId) : {};
+async function baseUrl(req, userId, existingSettings) {
+  const s = existingSettings || (userId ? await getSettings(userId) : {});
   if (s.public_url) return s.public_url.replace(/\/+$/, '');
   const proto = req.headers['x-forwarded-proto'] || 'http';
   return `${proto}://${req.headers['x-forwarded-host'] || req.headers.host}`;
 }
 async function localToday(userId) {
-  const off = Number((await getSettings(userId)).tz_offset) || -3;
+  const raw=(await getSettings(userId)).tz_offset;const off=raw!==''&&Number.isFinite(Number(raw))?Number(raw):-3;
   return new Date(Date.now() + off * 3600e3).toISOString().slice(0, 10);
 }
 async function period(q, userId) {
-  const today = await localToday(userId);
   const re = /^\d{4}-\d{2}-\d{2}$/;
-  const from = re.test(q.get('from') || '') ? q.get('from') : today;
+  const from = re.test(q.get('from') || '') ? q.get('from') : await localToday(userId);
   const to = re.test(q.get('to') || '') ? q.get('to') : from;
   const a = Date.parse(from+'T00:00:00Z'), b = Date.parse(to+'T00:00:00Z');
   if (!Number.isFinite(a) || !Number.isFinite(b) || Math.abs(b-a)>366*86400000) throw new HttpError(400,'Período inválido ou maior que 366 dias.');
@@ -226,7 +225,7 @@ route('POST', '/api/user/api-token', async (req, res, { user }) => {
 // Configuracoes
 route('GET', '/api/settings', async (req, res, { user }) => {
   const s = await getSettings(user.id);
-  send(res, 200, { ...s, capi_token: s.capi_token ? '••••' + s.capi_token.slice(-4) : '', api_token: user.api_token, base_url: await baseUrl(req,user.id), platforms: PLATFORMS });
+  send(res, 200, { ...s, capi_token: s.capi_token ? '••••' + s.capi_token.slice(-4) : '', api_token: user.api_token, base_url: await baseUrl(req,user.id,s), platforms: PLATFORMS });
 });
 route('PUT', '/api/settings', async (req, res, { user, body }) => {
   const current=await getSettings(user.id);
@@ -303,7 +302,7 @@ route('POST', '/api/meta/entity/:id/budget', async (req, res, { user, params, bo
 // Vendas
 async function ordersQuery(user, query) {
   const { from, to } = await period(query,user.id);
-  const c = await metrics.ctx(user.id,from,to);
+  const c = await metrics.ctx(user.id,from,to,{products:false});
   const where = ['user_id = ?', 'created_at >= ?', 'created_at < ?'];
   const params = [user.id, c.startISO, c.endISO];
   const status = query.get('status');
@@ -321,10 +320,8 @@ route('GET', '/api/orders', async (req, res, { user, query }) => {
   const { c, sql, params } = await ordersQuery(user, query);
   const page = Math.max(1, Math.min(100000, Math.floor(Number(query.get('page')) || 1)));
   const per = 50;
-  const total = (await db.prepare(`SELECT COUNT(*) AS n ${sql}`).get(...params)).n;
-  const rows = await db.prepare(`SELECT id, platform, external_id, status, payment_method, amount, gateway_fee, product_name, customer_name, customer_email, customer_phone,
-    utm_source, utm_campaign, utm_medium, utm_content, utm_term, src, sck, campaign_id, adset_id, ad_id, created_at, approved_at, capi_status ${sql} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
-    .all(...params, per, (page - 1) * per);
+  const [{n:total},rows] = await Promise.all([db.prepare(`SELECT COUNT(*) AS n ${sql}`).get(...params),db.prepare(`SELECT id, platform, external_id, status, payment_method, amount, gateway_fee, product_name, customer_name, customer_email, customer_phone,
+    utm_source, utm_campaign, utm_medium, utm_content, utm_term, src, sck, campaign_id, adset_id, ad_id, created_at, approved_at, capi_status ${sql} ORDER BY created_at DESC LIMIT ? OFFSET ?`).all(...params, per, (page - 1) * per)]);
   for (const r of rows) { r.fee = metrics.feeOf(c, r); r.net = r.amount - r.fee; }
   send(res, 200, { rows, total, page, pages: Math.max(1, Math.ceil(total / per)) });
 });
@@ -344,8 +341,8 @@ route('GET', '/api/orders.csv', async (req, res, { user, query }) => {
 
 // Integracoes (webhooks)
 route('GET', '/api/integrations', async (req, res, { user }) => {
-  const base = await baseUrl(req,user.id);
-  const rows = (await db.prepare('SELECT * FROM integrations WHERE user_id = ? ORDER BY id DESC').all(user.id))
+  const [base,items] = await Promise.all([baseUrl(req,user.id),db.prepare('SELECT * FROM integrations WHERE user_id = ? ORDER BY id DESC').all(user.id)]);
+  const rows = items
     .map((r) => ({ ...r, url: `${base}/webhook/${r.token}`, platform_name: PLATFORMS[r.platform] || r.platform }));
   send(res, 200, { integrations: rows, platforms: PLATFORMS });
 });
@@ -512,6 +509,31 @@ require('./lib/chatgpt-mcp').register(route,send,throttle);
 require('./lib/meta-login').register(route,send,throttle);
 require('./lib/pixels').register(route,send,throttle);
 require('./lib/automation').register(route,send);
+// Batch only explicitly enumerated read-only panel resources. One session check
+// for the whole screen; preserve the original endpoint's ownership/role checks.
+const PANEL_READS=new Set(['/api/settings','/api/meta/accounts','/api/meta/profiles','/api/meta/login/config','/api/integrations','/api/products','/api/expenses','/api/wa/report','/api/wa/connections','/api/wa/app','/api/admin/clients']);
+route('GET','/api/panel/read',async(req,res,{user,query})=>{
+ const paths=query.getAll('path');
+ if(!paths.length||paths.length>5||new Set(paths).size!==paths.length)throw new HttpError(400,'Consulta de painel inválida.');
+ const jobs=paths.map(path=>{
+  if(path.length>1200||!path.startsWith('/api/')||path.startsWith('//'))throw new HttpError(400,'Consulta de painel inválida.');
+  const url=new URL(path,'http://panel.local');
+  if(url.origin!=='http://panel.local'||!PANEL_READS.has(url.pathname)||url.hash||(url.search&&url.pathname!=='/api/wa/report'))throw new HttpError(400,'Consulta de painel não permitida.');
+  if(url.pathname==='/api/admin/clients'&&user.role!=='admin')throw new HttpError(403,'Acesso exclusivo do administrador.');
+  const r=routes.find(x=>x.method==='GET'&&x.auth&&!x.raw&&x.re.test(url.pathname));
+  if(!r)throw new HttpError(400,'Consulta indisponível.');
+  return {r,url};
+ });
+ const data=await Promise.all(jobs.map(async({r,url})=>{
+  let status=500,body='';
+  const capture={writeHead(code){status=code;},end(value){body=String(value??'');}};
+  await r.handler(req,capture,{user,params:{},body:{},query:url.searchParams});
+  const parsed=JSON.parse(body);
+  if(status!==200)throw new HttpError(status,parsed.error||'Falha ao carregar painel.');
+  return parsed;
+ }));
+ send(res,200,{data});
+});
 module.exports={handler,indexHtml};
 if(require.main===module){
   const server=http.createServer(handler);
